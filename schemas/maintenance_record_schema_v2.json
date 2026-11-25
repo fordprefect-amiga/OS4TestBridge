@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Maintenance Record Schema v2",
+  "description": "Strict key-value line contract for pause.request, pause.ack, resume.request",
+  "type": "object",
+  "required": ["record_type", "protocol_version", "fields"],
+  "properties": {
+    "record_type": {
+      "type": "string",
+      "enum": ["pause.request", "pause.ack", "resume.request"]
+    },
+    "protocol_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["PAUSE", "RESUME"] },
+        "maintenance_request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,72}$"
+        },
+        "maintenance_nonce": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,72}$"
+        },
+        "guest_instance_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,72}$"
+        },
+        "guest_state": { "type": "string", "enum": ["PAUSED"] },
+        "ack_epoch": { "type": "integer", "minimum": 0 },
+        "ack_sequence": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
+        "requested_epoch": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "line_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_line_length": { "type": "integer", "const": 255 },
+        "max_key_length": { "type": "integer", "const": 191 },
+        "max_value_length": { "type": "integer", "const": 191 },
+        "newline": { "type": "string", "enum": ["LF", "CRLF"] },
+        "duplicates": { "type": "string", "const": "REJECT" },
+        "unknown_fields": { "type": "string", "const": "REJECT" }
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Canonical Test Result Schema v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "suite_id",
+    "test_id",
+    "execution_id",
+    "candidate_id",
+    "result",
+    "exit_code",
+    "assertion_count",
+    "unsupported_reason",
+    "evidence_path"
+  ],
+  "properties": {
+    "schema_version": { "const": "test-result.v1" },
+    "suite_id": { "type": "string", "minLength": 1 },
+    "test_id": { "type": "string", "minLength": 1 },
+    "execution_id": { "type": "string", "minLength": 1 },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "result": { "type": "string", "enum": ["PASS", "FAIL", "SKIP", "UNSUPPORTED", "ERROR"] },
+    "exit_code": { "type": "integer" },
+    "assertion_count": { "type": "integer", "minimum": 0 },
+    "unsupported_reason": { "type": "string" },
+    "evidence_path": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false
+}

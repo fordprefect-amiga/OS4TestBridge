@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Canonical Inventory Schema v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "collection_root",
+    "canonical_root",
+    "relative_path",
+    "entry_type",
+    "file_mode",
+    "size_bytes",
+    "mtime_ns",
+    "sha256",
+    "symlink_target",
+    "collection_status"
+  ],
+  "properties": {
+    "schema_version": { "const": "inventory.v1" },
+    "collection_root": { "type": "string", "minLength": 1 },
+    "canonical_root": { "type": "string", "minLength": 1 },
+    "relative_path": { "type": "string", "minLength": 1 },
+    "entry_type": {
+      "type": "string",
+      "enum": ["file", "directory", "symlink", "other", "missing", "unknown"]
+    },
+    "file_mode": { "type": ["string", "null"] },
+    "size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+    "mtime_ns": { "type": ["integer", "null"], "minimum": 0 },
+    "sha256": { "type": ["string", "null"] },
+    "symlink_target": { "type": ["string", "null"] },
+    "collection_status": { "type": "string", "enum": ["OK", "MISSING", "UNREADABLE", "ERROR"] }
+  },
+  "additionalProperties": false
+}
