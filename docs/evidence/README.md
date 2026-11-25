@@ -31,5 +31,10 @@ Behavior:
 
 - Missing or invalid safety configuration fails closed.
 - Share/state targets under protected roots are rejected.
-- Symlink and normalized-path aliases are resolved before checks.
+- Overlapping allowed/protected share roots are rejected for mutating share operations.
+- Existing symbolic-link path components in share/state mutation paths are rejected.
+- Symbolic-link control-file destinations are rejected (including dangling links).
+- Symbolic-link state file destinations (`session.json`, `audit.log`) are rejected.
+- Existing hard-link control-file destinations are rejected.
+- Temporary publish files are created inside validated authorized directories before atomic replace.
 - Prefix-only path similarities do not grant access.

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 from pathlib import Path
@@ -20,9 +21,7 @@ def now() -> int:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    raise RuntimeError("unsafe_atomic_write_direct_call")
 
 
 def read_kv_strict(path: Path, allowed_keys: set[str], required_keys: list[str]) -> dict:
@@ -67,8 +66,7 @@ def parse_safe_field(value: str, name: str) -> str:
 
 def append_audit(state_dir: Path, event: str, detail: str) -> None:
     audit = state_dir / "audit.log"
-    with audit.open("a", encoding="utf-8") as f:
-        f.write(f"epoch={now()} event={event} detail={detail}\n")
+    safe_append_line(audit, f"epoch={now()} event={event} detail={detail}\n")
 
 
 def parse_roots_csv(value: str, label: str) -> list[Path]:
@@ -89,12 +87,128 @@ def parse_roots_csv(value: str, label: str) -> list[Path]:
 def path_is_within(path: Path, roots: list[Path]) -> bool:
     target = path.resolve(strict=False)
     for root in roots:
-        if target == root or root in target.parents:
+        try:
+            target.relative_to(root)
             return True
+        except ValueError:
+            continue
     return False
 
 
-def enforce_mutation_safety(args: argparse.Namespace, *, require_share: bool) -> None:
+def roots_overlap(left: list[Path], right: list[Path]) -> bool:
+    for a in left:
+        for b in right:
+            if a == b:
+                return True
+            try:
+                a.relative_to(b)
+                return True
+            except ValueError:
+                pass
+            try:
+                b.relative_to(a)
+                return True
+            except ValueError:
+                pass
+    return False
+
+
+def existing_path_components(path: Path) -> list[Path]:
+    parts = []
+    cur = path
+    while True:
+        parts.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    parts.reverse()
+    return [p for p in parts if str(p) != ""]
+
+
+def reject_symlink_components(path: Path, code: str) -> None:
+    for p in existing_path_components(path):
+        if not p.exists() and not p.is_symlink():
+            continue
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise SystemExit(code)
+
+
+def ensure_directory_within(path: Path, allowed_roots: list[Path], protected_roots: list[Path], code_prefix: str) -> Path:
+    target = path.resolve(strict=False)
+    if path_is_within(target, protected_roots):
+        raise SystemExit(f"{code_prefix}_protected_destination")
+    if not path_is_within(target, allowed_roots):
+        raise SystemExit(f"{code_prefix}_not_authorized")
+    reject_symlink_components(target, f"{code_prefix}_symlink_component")
+    chain = existing_path_components(target)
+    for p in chain:
+        if p.exists():
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                raise SystemExit(f"{code_prefix}_symlink_component")
+            if not stat.S_ISDIR(st.st_mode):
+                raise SystemExit(f"{code_prefix}_non_directory_component")
+            continue
+        p.mkdir()
+    return target
+
+
+def validate_destination_file(path: Path, allowed_roots: list[Path], protected_roots: list[Path], code_prefix: str) -> Path:
+    target = path.resolve(strict=False)
+    parent = ensure_directory_within(target.parent, allowed_roots, protected_roots, f"{code_prefix}_parent")
+    if path_is_within(target, protected_roots):
+        raise SystemExit(f"{code_prefix}_protected_destination")
+    if not path_is_within(target, allowed_roots):
+        raise SystemExit(f"{code_prefix}_not_authorized")
+    reject_symlink_components(parent, f"{code_prefix}_parent_symlink_component")
+    if path.exists() or path.is_symlink():
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            raise SystemExit(f"{code_prefix}_symlink_destination")
+        if stat.S_ISDIR(st.st_mode):
+            raise SystemExit(f"{code_prefix}_destination_is_directory")
+        if st.st_nlink > 1:
+            raise SystemExit(f"{code_prefix}_hardlink_destination")
+    return target
+
+
+def safe_atomic_write(path: Path, text: str, allowed_roots: list[Path], protected_roots: list[Path], code_prefix: str) -> None:
+    target = validate_destination_file(path, allowed_roots, protected_roots, code_prefix)
+    parent = target.parent
+    tmp = parent / f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    validate_destination_file(tmp, allowed_roots, protected_roots, f"{code_prefix}_tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, target)
+    finally:
+        try:
+            if tmp.exists() or tmp.is_symlink():
+                tmp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def safe_append_line(path: Path, line: str) -> None:
+    policy = load_safety_policy(require_share=False)
+    target = validate_destination_file(path, policy["allowed_state"], policy["protected_state"], "audit_log")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(line)
+
+
+def load_safety_policy(*, require_share: bool) -> dict:
     protected_share_raw = os.environ.get("OS4TB_PROTECTED_SHARE_ROOTS", "").strip()
     allowed_share_raw = os.environ.get("OS4TB_ALLOWED_MUTABLE_SHARE_ROOTS", "").strip()
     protected_state_raw = os.environ.get("OS4TB_PROTECTED_STATE_ROOTS", "").strip()
@@ -104,22 +218,41 @@ def enforce_mutation_safety(args: argparse.Namespace, *, require_share: bool) ->
         raise SystemExit("missing_state_safety_configuration")
     protected_state = parse_roots_csv(protected_state_raw, "protected_state")
     allowed_state = parse_roots_csv(allowed_state_raw, "allowed_state")
-    state_dir = Path(args.state_dir).resolve(strict=False)
-    if path_is_within(state_dir, protected_state):
-        raise SystemExit("refusing_protected_state_mutation")
-    if not path_is_within(state_dir, allowed_state):
-        raise SystemExit("state_root_not_authorized")
-
+    policy = {
+        "protected_state": protected_state,
+        "allowed_state": allowed_state,
+        "protected_share": [],
+        "allowed_share": [],
+    }
     if require_share:
         if not protected_share_raw or not allowed_share_raw:
             raise SystemExit("missing_share_safety_configuration")
         protected_share = parse_roots_csv(protected_share_raw, "protected_share")
         allowed_share = parse_roots_csv(allowed_share_raw, "allowed_share")
+        policy["protected_share"] = protected_share
+        policy["allowed_share"] = allowed_share
+    return policy
+
+
+def enforce_mutation_safety(args: argparse.Namespace, *, require_share: bool) -> None:
+    policy = load_safety_policy(require_share=require_share)
+    state_dir = Path(args.state_dir).resolve(strict=False)
+    if path_is_within(state_dir, policy["protected_state"]):
+        raise SystemExit("refusing_protected_state_mutation")
+    if not path_is_within(state_dir, policy["allowed_state"]):
+        raise SystemExit("state_root_not_authorized")
+    if roots_overlap(policy["allowed_state"], policy["protected_state"]):
+        raise SystemExit("unsafe_state_root_overlap")
+    reject_symlink_components(state_dir, "state_path_symlink_component")
+    if require_share:
         share_root = Path(args.share_root).resolve(strict=False)
-        if path_is_within(share_root, protected_share):
+        if path_is_within(share_root, policy["protected_share"]):
             raise SystemExit("refusing_protected_share_mutation")
-        if not path_is_within(share_root, allowed_share):
+        if not path_is_within(share_root, policy["allowed_share"]):
             raise SystemExit("share_root_not_authorized")
+        if roots_overlap(policy["allowed_share"], policy["protected_share"]):
+            raise SystemExit("unsafe_share_root_overlap")
+        reject_symlink_components(share_root, "share_path_symlink_component")
 
 
 def load_session(state_dir: Path) -> dict:
@@ -130,13 +263,21 @@ def load_session(state_dir: Path) -> dict:
 
 
 def save_session(state_dir: Path, data: dict) -> None:
-    atomic_write(state_dir / "session.json", json.dumps(data, indent=2, sort_keys=True) + "\n")
+    policy = load_safety_policy(require_share=False)
+    safe_atomic_write(
+        state_dir / "session.json",
+        json.dumps(data, indent=2, sort_keys=True) + "\n",
+        policy["allowed_state"],
+        policy["protected_state"],
+        "session_state",
+    )
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
     enforce_mutation_safety(args, require_share=False)
     state_dir = Path(args.state_dir).resolve()
-    state_dir.mkdir(parents=True, exist_ok=True)
+    policy = load_safety_policy(require_share=False)
+    ensure_directory_within(state_dir, policy["allowed_state"], policy["protected_state"], "state_dir")
     request_id = f"maint_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{secrets.token_hex(4)}"
     nonce = secrets.token_hex(16)
     sess = {
@@ -158,10 +299,11 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 def cmd_request_pause(args: argparse.Namespace) -> None:
     share_root = Path(args.share_root).resolve()
     enforce_mutation_safety(args, require_share=True)
+    policy = load_safety_policy(require_share=True)
     state_dir = Path(args.state_dir).resolve()
     sess = load_session(state_dir)
     maint = share_root / "incoming" / ".os4tb_maintenance"
-    maint.mkdir(parents=True, exist_ok=True)
+    ensure_directory_within(maint, policy["allowed_share"], policy["protected_share"], "share_maintenance_dir")
     body = (
         f"protocol_version={PROTOCOL_VERSION}\n"
         f"op=PAUSE\n"
@@ -169,7 +311,7 @@ def cmd_request_pause(args: argparse.Namespace) -> None:
         f"maintenance_nonce={sess['maintenance_nonce']}\n"
         f"requested_epoch={now()}\n"
     )
-    atomic_write(maint / "pause.request", body)
+    safe_atomic_write(maint / "pause.request", body, policy["allowed_share"], policy["protected_share"], "pause_request")
     append_audit(state_dir, "request_pause", f"share_root={share_root}")
     print("REQUEST_PAUSE=PUBLISHED")
 
@@ -229,12 +371,13 @@ def cmd_verify_paused(args: argparse.Namespace) -> None:
 def cmd_request_resume(args: argparse.Namespace) -> None:
     share_root = Path(args.share_root).resolve()
     enforce_mutation_safety(args, require_share=True)
+    policy = load_safety_policy(require_share=True)
     state_dir = Path(args.state_dir).resolve()
     sess = load_session(state_dir)
     if not sess.get("guest_instance_id"):
         raise SystemExit("guest_instance_unknown_verify_paused_first")
     maint = share_root / "incoming" / ".os4tb_maintenance"
-    maint.mkdir(parents=True, exist_ok=True)
+    ensure_directory_within(maint, policy["allowed_share"], policy["protected_share"], "share_maintenance_dir")
     body = (
         f"protocol_version={PROTOCOL_VERSION}\n"
         f"op=RESUME\n"
@@ -243,7 +386,7 @@ def cmd_request_resume(args: argparse.Namespace) -> None:
         f"guest_instance_id={sess['guest_instance_id']}\n"
         f"requested_epoch={now()}\n"
     )
-    atomic_write(maint / "resume.request", body)
+    safe_atomic_write(maint / "resume.request", body, policy["allowed_share"], policy["protected_share"], "resume_request")
     append_audit(state_dir, "request_resume", f"guest_instance={sess['guest_instance_id']}")
     print("REQUEST_RESUME=PUBLISHED")
 
