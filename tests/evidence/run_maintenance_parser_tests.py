@@ -35,6 +35,15 @@ def setup_share(base: Path):
     os.chmod(runner, 0o755)
 
 
+def controller_env(share: Path, state: Path):
+    env = os.environ.copy()
+    env["OS4TB_PROTECTED_SHARE_ROOTS"] = "/home/ford/AmigaVM/smb"
+    env["OS4TB_ALLOWED_MUTABLE_SHARE_ROOTS"] = str(share.resolve())
+    env["OS4TB_PROTECTED_STATE_ROOTS"] = "/home/ford/jed-bridge-tests/.os4tb_experimental_gate_state"
+    env["OS4TB_ALLOWED_MUTABLE_STATE_ROOTS"] = str(state.resolve())
+    return env
+
+
 def start_agent(share: Path):
     env = os.environ.copy()
     env["OS4TB_INCOMING_PATH"] = str(share / "incoming")
@@ -69,9 +78,10 @@ def main() -> int:
         state = t / "state"
         setup_share(share)
         state.mkdir(parents=True, exist_ok=True)
+        cenv = controller_env(share, state)
 
         # Host controller strict parser cases
-        r = run(["python3", str(CONTROLLER), "prepare", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "prepare", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H01", "PASS" if r.returncode == 0 else "FAIL", "prepare"))
         sess = json.loads((state / "session.json").read_text(encoding="utf-8"))
         rid = sess["maintenance_request_id"]
@@ -83,7 +93,7 @@ def main() -> int:
             "guest_instance_id=inst-1\nguest_state=PAUSED\nack_epoch=1\nack_sequence=2\n",
             encoding="utf-8",
         )
-        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H02", "PASS" if r.returncode == 0 else "FAIL", "valid_ack"))
 
         ack.write_text(
@@ -91,7 +101,7 @@ def main() -> int:
             "guest_instance_id=inst-1\nguest_state=PAUSED\nack_epoch=2\nack_sequence=2\n",
             encoding="utf-8",
         )
-        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H03", "PASS" if r.returncode != 0 else "FAIL", "duplicate_protocol_rejected"))
 
         ack.write_text(
@@ -99,7 +109,7 @@ def main() -> int:
             "guest_instance_id=inst-1\nguest_state=PAUSED\nack_epoch=2\nack_sequence=2\nunknown_field=x\n",
             encoding="utf-8",
         )
-        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H04", "PASS" if r.returncode != 0 else "FAIL", "unknown_field_rejected"))
 
         ack.write_text(
@@ -107,7 +117,7 @@ def main() -> int:
             "guest_instance_id=inst-1\nguest_state=PAUSED\nack_epoch=3\nack_sequence=1\n",
             encoding="utf-8",
         )
-        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H05", "PASS" if r.returncode != 0 else "FAIL", "sequence_rollback_rejected"))
 
         ack.write_text(
@@ -115,7 +125,7 @@ def main() -> int:
             "guest_instance_id=inst-1\nguest_state=PAUSED\nack_epoch=4\nack_sequence=3\n",
             encoding="utf-8",
         )
-        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)])
+        r = run(["python3", str(CONTROLLER), "verify-paused", "--share-root", str(share), "--state-dir", str(state)], env=cenv)
         host_rows.append(("H06", "PASS" if r.returncode == 0 else "FAIL", "sequence_increment_valid"))
 
         # Guest parser cases

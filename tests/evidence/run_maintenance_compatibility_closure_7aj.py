@@ -61,7 +61,12 @@ def read_session_id_nonce(state_dir: Path) -> tuple[str, str]:
 
 
 def host_cmd(op: str, share: Path, state: Path):
-    return run(["python3", str(CONTROLLER), op, "--share-root", str(share), "--state-dir", str(state)])
+    env = os.environ.copy()
+    env["OS4TB_PROTECTED_SHARE_ROOTS"] = "/home/ford/AmigaVM/smb"
+    env["OS4TB_ALLOWED_MUTABLE_SHARE_ROOTS"] = str(share.resolve())
+    env["OS4TB_PROTECTED_STATE_ROOTS"] = "/home/ford/jed-bridge-tests/.os4tb_experimental_gate_state"
+    env["OS4TB_ALLOWED_MUTABLE_STATE_ROOTS"] = str(state.resolve())
+    return run(["python3", str(CONTROLLER), op, "--share-root", str(share), "--state-dir", str(state)], env=env)
 
 
 def write(path: Path, text: str) -> None:

@@ -8,7 +8,6 @@ import sys
 import time
 from pathlib import Path
 
-LIVE_SHARE = Path("/home/ford/AmigaVM/smb").resolve()
 PROTOCOL_VERSION = "1"
 MAX_LINE_LEN = 255
 MAX_FIELD_LEN = 191
@@ -72,9 +71,55 @@ def append_audit(state_dir: Path, event: str, detail: str) -> None:
         f.write(f"epoch={now()} event={event} detail={detail}\n")
 
 
-def refuse_live_mutation(op: str, share_root: Path) -> None:
-    if op in {"request-pause", "request-resume"} and share_root.resolve() == LIVE_SHARE:
-        raise SystemExit("refusing_live_share_mutation")
+def parse_roots_csv(value: str, label: str) -> list[Path]:
+    items = []
+    for part in value.split(","):
+        v = part.strip()
+        if not v:
+            continue
+        p = Path(v)
+        if not p.is_absolute():
+            raise SystemExit(f"invalid_{label}_root_not_absolute")
+        items.append(p.resolve(strict=False))
+    if not items:
+        raise SystemExit(f"missing_{label}_roots")
+    return items
+
+
+def path_is_within(path: Path, roots: list[Path]) -> bool:
+    target = path.resolve(strict=False)
+    for root in roots:
+        if target == root or root in target.parents:
+            return True
+    return False
+
+
+def enforce_mutation_safety(args: argparse.Namespace, *, require_share: bool) -> None:
+    protected_share_raw = os.environ.get("OS4TB_PROTECTED_SHARE_ROOTS", "").strip()
+    allowed_share_raw = os.environ.get("OS4TB_ALLOWED_MUTABLE_SHARE_ROOTS", "").strip()
+    protected_state_raw = os.environ.get("OS4TB_PROTECTED_STATE_ROOTS", "").strip()
+    allowed_state_raw = os.environ.get("OS4TB_ALLOWED_MUTABLE_STATE_ROOTS", "").strip()
+
+    if not protected_state_raw or not allowed_state_raw:
+        raise SystemExit("missing_state_safety_configuration")
+    protected_state = parse_roots_csv(protected_state_raw, "protected_state")
+    allowed_state = parse_roots_csv(allowed_state_raw, "allowed_state")
+    state_dir = Path(args.state_dir).resolve(strict=False)
+    if path_is_within(state_dir, protected_state):
+        raise SystemExit("refusing_protected_state_mutation")
+    if not path_is_within(state_dir, allowed_state):
+        raise SystemExit("state_root_not_authorized")
+
+    if require_share:
+        if not protected_share_raw or not allowed_share_raw:
+            raise SystemExit("missing_share_safety_configuration")
+        protected_share = parse_roots_csv(protected_share_raw, "protected_share")
+        allowed_share = parse_roots_csv(allowed_share_raw, "allowed_share")
+        share_root = Path(args.share_root).resolve(strict=False)
+        if path_is_within(share_root, protected_share):
+            raise SystemExit("refusing_protected_share_mutation")
+        if not path_is_within(share_root, allowed_share):
+            raise SystemExit("share_root_not_authorized")
 
 
 def load_session(state_dir: Path) -> dict:
@@ -89,6 +134,7 @@ def save_session(state_dir: Path, data: dict) -> None:
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
+    enforce_mutation_safety(args, require_share=False)
     state_dir = Path(args.state_dir).resolve()
     state_dir.mkdir(parents=True, exist_ok=True)
     request_id = f"maint_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_{secrets.token_hex(4)}"
@@ -111,7 +157,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
 def cmd_request_pause(args: argparse.Namespace) -> None:
     share_root = Path(args.share_root).resolve()
-    refuse_live_mutation("request-pause", share_root)
+    enforce_mutation_safety(args, require_share=True)
     state_dir = Path(args.state_dir).resolve()
     sess = load_session(state_dir)
     maint = share_root / "incoming" / ".os4tb_maintenance"
@@ -129,6 +175,7 @@ def cmd_request_pause(args: argparse.Namespace) -> None:
 
 
 def cmd_verify_paused(args: argparse.Namespace) -> None:
+    enforce_mutation_safety(args, require_share=False)
     share_root = Path(args.share_root).resolve()
     state_dir = Path(args.state_dir).resolve()
     sess = load_session(state_dir)
@@ -181,7 +228,7 @@ def cmd_verify_paused(args: argparse.Namespace) -> None:
 
 def cmd_request_resume(args: argparse.Namespace) -> None:
     share_root = Path(args.share_root).resolve()
-    refuse_live_mutation("request-resume", share_root)
+    enforce_mutation_safety(args, require_share=True)
     state_dir = Path(args.state_dir).resolve()
     sess = load_session(state_dir)
     if not sess.get("guest_instance_id"):
@@ -202,6 +249,7 @@ def cmd_request_resume(args: argparse.Namespace) -> None:
 
 
 def cmd_verify_running(args: argparse.Namespace) -> None:
+    enforce_mutation_safety(args, require_share=False)
     share_root = Path(args.share_root).resolve()
     state_dir = Path(args.state_dir).resolve()
     _ = load_session(state_dir)
