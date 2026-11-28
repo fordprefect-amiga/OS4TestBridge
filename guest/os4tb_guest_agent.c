@@ -23,6 +23,9 @@
 static volatile sig_atomic_t g_stop = 0;
 static bool g_workbench_mode = false;
 static bool g_runner_active = false;
+#ifdef OS4TB_TEST_FAULTS
+static unsigned int g_test_rename_calls = 0U;
+#endif
 
 typedef enum MaintenanceState {
     MAINT_RUNNING = 0,
@@ -86,6 +89,140 @@ static void agent_errorf(const char *prefix, const char *value) {
         (void)fprintf(stderr, "%s: %s\n", prefix, value);
     }
 }
+
+#ifdef OS4TB_TEST_FAULTS
+static unsigned int g_test_fclose_calls = 0U;
+
+static const char *test_fault_name(void) {
+    return getenv("OS4TB_TEST_FAULT");
+}
+
+static const char *test_events_path(void) {
+    return getenv("OS4TB_TEST_EVENTS_FILE");
+}
+
+static void test_event(const char *name) {
+    const char *path = test_events_path();
+    FILE *fp = NULL;
+    if (path == NULL || *path == '\0') {
+        return;
+    }
+    fp = fopen(path, "ab");
+    if (fp == NULL) {
+        return;
+    }
+    (void)fprintf(fp, "%s\n", name);
+    (void)fclose(fp);
+}
+
+static bool fault_is(const char *name) {
+    const char *v = test_fault_name();
+    return v != NULL && strcmp(v, name) == 0;
+}
+
+static FILE *test_fopen(const char *path, const char *mode) {
+    if (fault_is("open_fail")) {
+        errno = EACCES;
+        test_event("open_fail");
+        return NULL;
+    }
+    return fopen(path, mode);
+}
+
+static int test_fclose(FILE *fp) {
+    g_test_fclose_calls++;
+    test_event("fclose_called");
+    return fclose(fp);
+}
+
+static int test_rename(const char *src, const char *dst) {
+    if (fault_is("rename_eio") || fault_is("rename_eio_tmp_unlink_fail")) {
+        errno = EIO;
+        test_event("rename_non_eexist_fail");
+        return -1;
+    }
+    if (fault_is("rename_eexist_once")) {
+        g_test_rename_calls++;
+        if (g_test_rename_calls == 1U) {
+            errno = EEXIST;
+            test_event("rename_eexist");
+            return -1;
+        }
+    }
+    if (fault_is("rename_eexist_unlink_fail")) {
+        g_test_rename_calls++;
+        if (g_test_rename_calls == 1U) {
+            errno = EEXIST;
+            test_event("rename_eexist");
+            return -1;
+        }
+    }
+    if (fault_is("rename_eexist_second_rename_fail")) {
+        g_test_rename_calls++;
+        if (g_test_rename_calls == 1U) {
+            errno = EEXIST;
+            test_event("rename_eexist");
+            return -1;
+        }
+        errno = EIO;
+        test_event("rename_second_fail");
+        return -1;
+    }
+    return rename(src, dst);
+}
+
+static int test_unlink(const char *path) {
+    if ((fault_is("tmp_unlink_fail") || fault_is("rename_eio_tmp_unlink_fail")) &&
+        strstr(path, ".tmp.") != NULL) {
+        errno = EIO;
+        test_event("tmp_unlink_fail");
+        return -1;
+    }
+    if (fault_is("rename_eexist_unlink_fail") && strstr(path, "pause.ack") != NULL &&
+        strstr(path, ".tmp.") == NULL) {
+        errno = EACCES;
+        test_event("ack_unlink_fail");
+        return -1;
+    }
+    if (fault_is("unlink_pause_ack_fail") && strstr(path, "pause.ack") != NULL &&
+        strstr(path, ".tmp.") == NULL) {
+        errno = EACCES;
+        test_event("cleanup_unlink_ack_fail");
+        return -1;
+    }
+    if (fault_is("unlink_pause_request_fail") && strstr(path, "pause.request") != NULL) {
+        errno = EACCES;
+        test_event("cleanup_unlink_pause_fail");
+        return -1;
+    }
+    if (fault_is("unlink_resume_request_fail") && strstr(path, "resume.request") != NULL) {
+        errno = EACCES;
+        test_event("cleanup_unlink_resume_fail");
+        return -1;
+    }
+    return unlink(path);
+}
+#else
+static void test_event(const char *name) {
+    (void)name;
+}
+
+static FILE *test_fopen(const char *path, const char *mode) {
+    return fopen(path, mode);
+}
+
+static int test_fclose(FILE *fp) {
+    return fclose(fp);
+}
+
+static int test_rename(const char *src, const char *dst) {
+    return rename(src, dst);
+}
+
+static int test_unlink(const char *path) {
+    return unlink(path);
+}
+#endif
 
 static const char *env_or_default(const char *name, const char *fallback) {
     const char *v = getenv(name);
@@ -238,26 +375,115 @@ static bool is_allowed_resume_key(const char *key) {
            strcmp(key, "requested_epoch") == 0;
 }
 
-static bool write_text_atomically(const char *path, const char *content) {
+static bool tmp_unlink_strict(const char *tmp_path) {
+    if (test_unlink(tmp_path) == 0) {
+        return true;
+    }
+    return errno == ENOENT;
+}
+
+static bool remove_if_present(const char *path) {
+    if (test_unlink(path) == 0) {
+        return true;
+    }
+    return errno == ENOENT;
+}
+
+static bool write_pause_ack_atomically(const char *path, const char *content) {
     char tmp[OS4TB_MAX_PATH];
     FILE *fp = NULL;
-    if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) <= 0) {
+    size_t content_len = strlen(content);
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) {
         return false;
     }
-    fp = fopen(tmp, "wb");
+    fp = test_fopen(tmp, "wb");
     if (fp == NULL) {
         return false;
     }
-    if (fwrite(content, 1, strlen(content), fp) != strlen(content) || fclose(fp) != 0) {
-        (void)fclose(fp);
-        (void)unlink(tmp);
+    {
+        size_t requested_len = content_len;
+#ifdef OS4TB_TEST_FAULTS
+        if (fault_is("short_write") && content_len > 0U) {
+            requested_len = content_len - 1U;
+            test_event("short_write_fault");
+        }
+#endif
+        if (fwrite(content, 1, requested_len, fp) != content_len) {
+            int saved_errno = errno;
+            if (test_fclose(fp) != 0 && saved_errno == 0) {
+                saved_errno = errno;
+            }
+            errno = saved_errno;
+            if (!tmp_unlink_strict(tmp)) {
+                return false;
+            }
+            return false;
+        }
+    }
+#ifdef OS4TB_TEST_FAULTS
+    if (fault_is("fflush_fail")) {
+        errno = EIO;
+        test_event("fflush_fail_fault");
+        if (test_fclose(fp) != 0) {
+            errno = EIO;
+        }
+        if (!tmp_unlink_strict(tmp)) {
+            return false;
+        }
         return false;
     }
-    if (rename(tmp, path) != 0) {
-        (void)unlink(tmp);
+    if (fault_is("close_fail")) {
+        test_event("close_fail_fault");
+        (void)test_fclose(fp);
+        errno = EIO;
+        if (!tmp_unlink_strict(tmp)) {
+            return false;
+        }
         return false;
     }
-    return true;
+#endif
+    if (fflush(fp) != 0) {
+        int saved_errno = errno;
+        if (test_fclose(fp) != 0 && saved_errno == 0) {
+            saved_errno = errno;
+        }
+        errno = saved_errno;
+        if (!tmp_unlink_strict(tmp)) {
+            return false;
+        }
+        return false;
+    }
+    if (test_fclose(fp) != 0) {
+        int saved_errno = errno;
+        errno = saved_errno;
+        if (!tmp_unlink_strict(tmp)) {
+            return false;
+        }
+        return false;
+    }
+
+    if (test_rename(tmp, path) == 0) {
+        return true;
+    }
+
+    if (errno == EEXIST) {
+        test_event("rename_eexist_seen");
+        if (!remove_if_present(path)) {
+            if (!tmp_unlink_strict(tmp)) {
+                return false;
+            }
+            return false;
+        }
+        if (test_rename(tmp, path) == 0) {
+            return true;
+        }
+    }
+
+    if (!tmp_unlink_strict(tmp)) {
+        return false;
+    }
+    return false;
 }
 
 static bool load_pause_request(const AgentConfig *cfg, MaintenanceRequest *req, bool *exists) {
@@ -268,12 +494,22 @@ static bool load_pause_request(const AgentConfig *cfg, MaintenanceRequest *req, 
     const char *op;
     const char *rid;
     const char *nonce;
+    struct stat st;
     *exists = false;
     if (join_path(path, sizeof(path), cfg->maintenance_dir, "pause.request") != 0) {
         return false;
     }
-    if (access(path, F_OK) != 0) {
-        return true;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT) {
+            return true;
+        }
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return false;
+    }
+    if (access(path, R_OK) != 0) {
+        return false;
     }
     *exists = true;
     if (!read_kv_file(path, kv, &n)) {
@@ -316,12 +552,22 @@ static bool load_resume_request(const AgentConfig *cfg, MaintenanceRequest *req,
     const char *rid;
     const char *nonce;
     const char *gid;
+    struct stat st;
     *exists = false;
     if (join_path(path, sizeof(path), cfg->maintenance_dir, "resume.request") != 0) {
         return false;
     }
-    if (access(path, F_OK) != 0) {
-        return true;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT) {
+            return true;
+        }
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return false;
+    }
+    if (access(path, R_OK) != 0) {
+        return false;
     }
     *exists = true;
     if (!read_kv_file(path, kv, &n)) {
@@ -370,18 +616,69 @@ static bool write_pause_ack(const AgentConfig *cfg, const MaintenanceContext *ct
                  ctx->guest_instance_id, (long)now, ctx->ack_sequence) <= 0) {
         return false;
     }
-    return write_text_atomically(ack_path, body);
+    return write_pause_ack_atomically(ack_path, body);
 }
 
-static bool clear_pause_ack(const AgentConfig *cfg) {
+static bool clear_maintenance_controls(const AgentConfig *cfg) {
     char ack_path[OS4TB_MAX_PATH];
+    char pause_path[OS4TB_MAX_PATH];
+    char resume_path[OS4TB_MAX_PATH];
     if (join_path(ack_path, sizeof(ack_path), cfg->maintenance_dir, "pause.ack") != 0) {
         return false;
     }
-    if (access(ack_path, F_OK) != 0) {
+    if (join_path(pause_path, sizeof(pause_path), cfg->maintenance_dir, "pause.request") != 0) {
+        return false;
+    }
+    if (join_path(resume_path, sizeof(resume_path), cfg->maintenance_dir, "resume.request") != 0) {
+        return false;
+    }
+
+    if (!remove_if_present(ack_path)) {
+        return false;
+    }
+#ifdef OS4TB_TEST_FAULTS
+    if (fault_is("interrupt_after_ack_remove")) {
+        test_event("interrupt_after_ack_remove");
+        _exit(88);
+    }
+#endif
+    if (!remove_if_present(pause_path)) {
+        return false;
+    }
+#ifdef OS4TB_TEST_FAULTS
+    if (fault_is("interrupt_after_pause_remove")) {
+        test_event("interrupt_after_pause_remove");
+        _exit(89);
+    }
+#endif
+    if (!remove_if_present(resume_path)) {
+        return false;
+    }
+    return true;
+}
+
+static bool control_entry_exists_strict(const char *path, bool *exists) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        *exists = true;
         return true;
     }
-    return unlink(ack_path) == 0;
+    if (errno == ENOENT) {
+        *exists = false;
+        return true;
+    }
+    *exists = true;
+    return false;
+}
+
+static bool maintenance_obligation_established(const MaintenanceContext *ctx) {
+    if (ctx->ack_written) {
+        return true;
+    }
+    if (ctx->active_request_id[0] != '\0' || ctx->active_nonce[0] != '\0') {
+        return true;
+    }
+    return ctx->state == MAINT_PAUSE_REQUESTED || ctx->state == MAINT_PAUSED;
 }
 
 static bool maintenance_should_block_claims(const AgentConfig *cfg, MaintenanceContext *ctx) {
@@ -389,14 +686,47 @@ static bool maintenance_should_block_claims(const AgentConfig *cfg, MaintenanceC
     MaintenanceRequest resume_req;
     bool pause_exists = false;
     bool resume_exists = false;
+    bool ack_file_exists = false;
+    struct stat maint_st;
+    char ack_path[OS4TB_MAX_PATH];
+    char resume_path[OS4TB_MAX_PATH];
 
-    if (access(cfg->maintenance_dir, F_OK) != 0) {
+    if (stat(cfg->maintenance_dir, &maint_st) != 0) {
+        if (errno != ENOENT) {
+            ctx->state = MAINT_RECOVERING;
+            test_event("maintenance_blocked_dir_probe_error");
+            return true;
+        }
+        if (maintenance_obligation_established(ctx)) {
+            ctx->state = MAINT_RECOVERING;
+            test_event("maintenance_blocked_dir_missing_with_obligation");
+            return true;
+        }
         ctx->state = MAINT_RUNNING;
         ctx->ack_written = false;
+        test_event("maintenance_running_no_dir");
         return false;
     }
+    if (!S_ISDIR(maint_st.st_mode)) {
+        ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_dir_object_type");
+        return true;
+    }
+    if (access(cfg->maintenance_dir, R_OK | W_OK) != 0) {
+        ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_dir_inaccessible");
+        return true;
+    }
+    if (join_path(ack_path, sizeof(ack_path), cfg->maintenance_dir, "pause.ack") != 0 ||
+        join_path(resume_path, sizeof(resume_path), cfg->maintenance_dir, "resume.request") != 0) {
+        ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_path_join_fail");
+        return true;
+    }
+
     if (load_pause_request(cfg, &pause_req, &pause_exists) == false) {
         ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_pause_parse");
         return true;
     }
 
@@ -410,9 +740,15 @@ static bool maintenance_should_block_claims(const AgentConfig *cfg, MaintenanceC
             ctx->state = MAINT_PAUSE_REQUESTED;
         }
         if (!g_runner_active && !ctx->ack_written) {
+            if (ctx->ack_sequence == ULONG_MAX) {
+                ctx->state = MAINT_RECOVERING;
+                test_event("maintenance_blocked_ack_overflow");
+                return true;
+            }
             ctx->ack_sequence++;
             if (!write_pause_ack(cfg, ctx)) {
                 ctx->state = MAINT_RECOVERING;
+                test_event("maintenance_blocked_ack_publish_fail");
                 return true;
             }
             ctx->ack_written = true;
@@ -423,73 +759,83 @@ static bool maintenance_should_block_claims(const AgentConfig *cfg, MaintenanceC
         if (ctx->ack_written) {
             if (load_resume_request(cfg, &resume_req, &resume_exists) == false) {
                 ctx->state = MAINT_RECOVERING;
+                test_event("maintenance_blocked_resume_parse");
                 return true;
             }
             if (resume_exists &&
                 strcmp(resume_req.request_id, ctx->active_request_id) == 0 &&
                 strcmp(resume_req.nonce, ctx->active_nonce) == 0 &&
                 strcmp(resume_req.guest_instance_id, ctx->guest_instance_id) == 0) {
-                if (!clear_pause_ack(cfg)) {
+                if (!clear_maintenance_controls(cfg)) {
                     ctx->state = MAINT_RECOVERING;
+                    test_event("maintenance_blocked_cleanup_fail");
                     return true;
-                }
-                {
-                    char p1[OS4TB_MAX_PATH];
-                    char p2[OS4TB_MAX_PATH];
-                    if (join_path(p1, sizeof(p1), cfg->maintenance_dir, "pause.request") == 0) {
-                        (void)unlink(p1);
-                    }
-                    if (join_path(p2, sizeof(p2), cfg->maintenance_dir, "resume.request") == 0) {
-                        (void)unlink(p2);
-                    }
                 }
                 ctx->ack_written = false;
                 ctx->active_request_id[0] = '\0';
                 ctx->active_nonce[0] = '\0';
                 ctx->state = MAINT_RUNNING;
+                test_event("maintenance_running_released");
                 return false;
             }
         }
+        test_event("maintenance_blocked_pause_active");
         return true;
     }
 
+    if (!control_entry_exists_strict(ack_path, &ack_file_exists)) {
+        ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_ack_probe_error");
+        return true;
+    }
     if (!ctx->ack_written) {
+        if (ack_file_exists) {
+            ctx->state = MAINT_RECOVERING;
+            test_event("maintenance_blocked_orphan_ack");
+            return true;
+        }
+        if (load_resume_request(cfg, &resume_req, &resume_exists) == false) {
+            ctx->state = MAINT_RECOVERING;
+            test_event("maintenance_blocked_resume_parse_without_pause");
+            return true;
+        }
+        if (resume_exists) {
+            ctx->state = MAINT_RECOVERING;
+            test_event("maintenance_blocked_orphan_resume");
+            return true;
+        }
         ctx->state = MAINT_RUNNING;
+        test_event("maintenance_running_clear");
         return false;
     }
 
     if (load_resume_request(cfg, &resume_req, &resume_exists) == false) {
         ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_resume_parse_with_ack");
         return true;
     }
     if (!resume_exists) {
         ctx->state = MAINT_PAUSED;
+        test_event("maintenance_blocked_waiting_resume");
         return true;
     }
     if (strcmp(resume_req.request_id, ctx->active_request_id) != 0 ||
         strcmp(resume_req.nonce, ctx->active_nonce) != 0 ||
         strcmp(resume_req.guest_instance_id, ctx->guest_instance_id) != 0) {
         ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_resume_mismatch");
         return true;
     }
-    if (!clear_pause_ack(cfg)) {
+    if (!clear_maintenance_controls(cfg)) {
         ctx->state = MAINT_RECOVERING;
+        test_event("maintenance_blocked_cleanup_fail");
         return true;
-    }
-    {
-        char p1[OS4TB_MAX_PATH];
-        char p2[OS4TB_MAX_PATH];
-        if (join_path(p1, sizeof(p1), cfg->maintenance_dir, "pause.request") == 0) {
-            (void)unlink(p1);
-        }
-        if (join_path(p2, sizeof(p2), cfg->maintenance_dir, "resume.request") == 0) {
-            (void)unlink(p2);
-        }
     }
     ctx->ack_written = false;
     ctx->active_request_id[0] = '\0';
     ctx->active_nonce[0] = '\0';
     ctx->state = MAINT_RUNNING;
+    test_event("maintenance_running_released");
     return false;
 }
 
@@ -555,6 +901,7 @@ static int process_one_request(const AgentConfig *cfg, MaintenanceContext *ctx, 
     if (rename(ready_path, claimed_path) != 0) {
         return 1;
     }
+    test_event("request_claimed");
 
     if (snprintf(runner_cmd, sizeof(runner_cmd), "%s claimed_%s.req", cfg->runner, request_id) <= 0) {
         (void)rename(claimed_path, processed_fail_path);
@@ -562,6 +909,7 @@ static int process_one_request(const AgentConfig *cfg, MaintenanceContext *ctx, 
     }
 
     g_runner_active = true;
+    test_event("runner_launch");
     rc = system(runner_cmd);
     g_runner_active = false;
     if (rc == 0) {
@@ -606,9 +954,21 @@ int main(int argc, char **argv) {
         agent_errorf("processed inaccessible", cfg.processed);
         return 1;
     }
-    if (access(cfg.maintenance_dir, F_OK) == 0 && access(cfg.maintenance_dir, R_OK | W_OK) != 0) {
-        agent_errorf("maintenance inaccessible", cfg.maintenance_dir);
-        return 1;
+    {
+        struct stat maint_st;
+        if (stat(cfg.maintenance_dir, &maint_st) == 0) {
+            if (!S_ISDIR(maint_st.st_mode)) {
+                agent_errorf("maintenance invalid object", cfg.maintenance_dir);
+                return 1;
+            }
+            if (access(cfg.maintenance_dir, R_OK | W_OK) != 0) {
+                agent_errorf("maintenance inaccessible", cfg.maintenance_dir);
+                return 1;
+            }
+        } else if (errno != ENOENT) {
+            agent_errorf("maintenance stat error", cfg.maintenance_dir);
+            return 1;
+        }
     }
 
     agent_info("OS4TB_AGENT=RUNNING");

@@ -64,6 +64,26 @@ def parse_safe_field(value: str, name: str) -> str:
     return value
 
 
+def lstat_path(path: Path):
+    try:
+        return os.lstat(path), None
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "inaccessible"
+
+
+def ensure_missing_regular(path: Path, label: str) -> None:
+    st, state = lstat_path(path)
+    if state == "missing":
+        return
+    if state == "inaccessible":
+        raise SystemExit(f"{label}_inaccessible")
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit(f"{label}_symlink_present")
+    raise SystemExit(f"{label}_still_present")
+
+
 def append_audit(state_dir: Path, event: str, detail: str) -> None:
     audit = state_dir / "audit.log"
     safe_append_line(audit, f"epoch={now()} event={event} detail={detail}\n")
@@ -259,7 +279,20 @@ def load_session(state_dir: Path) -> dict:
     p = state_dir / "session.json"
     if not p.exists():
         raise SystemExit("missing_session_prepare")
-    return json.loads(p.read_text(encoding="utf-8"))
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if "resume_requested" not in data:
+        data["resume_requested"] = False
+    if "resume_requested_epoch" not in data:
+        data["resume_requested_epoch"] = None
+    if "running_verified_epoch" not in data:
+        data["running_verified_epoch"] = None
+    if "resume_requested_for_request_id" not in data:
+        data["resume_requested_for_request_id"] = None
+    if "resume_requested_for_nonce" not in data:
+        data["resume_requested_for_nonce"] = None
+    if "resume_requested_for_guest_instance_id" not in data:
+        data["resume_requested_for_guest_instance_id"] = None
+    return data
 
 
 def save_session(state_dir: Path, data: dict) -> None:
@@ -289,6 +322,12 @@ def cmd_prepare(args: argparse.Namespace) -> None:
         "guest_instance_id": None,
         "pause_ack_epoch": None,
         "pause_ack_sequence": None,
+        "resume_requested": False,
+        "resume_requested_epoch": None,
+        "running_verified_epoch": None,
+        "resume_requested_for_request_id": None,
+        "resume_requested_for_nonce": None,
+        "resume_requested_for_guest_instance_id": None,
     }
     save_session(state_dir, sess)
     append_audit(state_dir, "prepare", f"request_id={request_id}")
@@ -312,6 +351,13 @@ def cmd_request_pause(args: argparse.Namespace) -> None:
         f"requested_epoch={now()}\n"
     )
     safe_atomic_write(maint / "pause.request", body, policy["allowed_share"], policy["protected_share"], "pause_request")
+    sess["resume_requested"] = False
+    sess["resume_requested_epoch"] = None
+    sess["running_verified_epoch"] = None
+    sess["resume_requested_for_request_id"] = None
+    sess["resume_requested_for_nonce"] = None
+    sess["resume_requested_for_guest_instance_id"] = None
+    save_session(state_dir, sess)
     append_audit(state_dir, "request_pause", f"share_root={share_root}")
     print("REQUEST_PAUSE=PUBLISHED")
 
@@ -362,6 +408,12 @@ def cmd_verify_paused(args: argparse.Namespace) -> None:
     sess["guest_instance_id"] = guest_instance
     sess["pause_ack_epoch"] = ack_epoch
     sess["pause_ack_sequence"] = ack_sequence
+    sess["resume_requested"] = False
+    sess["resume_requested_epoch"] = None
+    sess["running_verified_epoch"] = None
+    sess["resume_requested_for_request_id"] = None
+    sess["resume_requested_for_nonce"] = None
+    sess["resume_requested_for_guest_instance_id"] = None
     save_session(state_dir, sess)
     append_audit(state_dir, "verify_paused", f"guest_instance={guest_instance}")
     print("VERIFY_PAUSED=PASS")
@@ -378,15 +430,23 @@ def cmd_request_resume(args: argparse.Namespace) -> None:
         raise SystemExit("guest_instance_unknown_verify_paused_first")
     maint = share_root / "incoming" / ".os4tb_maintenance"
     ensure_directory_within(maint, policy["allowed_share"], policy["protected_share"], "share_maintenance_dir")
+    requested_epoch = now()
     body = (
         f"protocol_version={PROTOCOL_VERSION}\n"
         f"op=RESUME\n"
         f"maintenance_request_id={sess['maintenance_request_id']}\n"
         f"maintenance_nonce={sess['maintenance_nonce']}\n"
         f"guest_instance_id={sess['guest_instance_id']}\n"
-        f"requested_epoch={now()}\n"
+        f"requested_epoch={requested_epoch}\n"
     )
     safe_atomic_write(maint / "resume.request", body, policy["allowed_share"], policy["protected_share"], "resume_request")
+    sess["resume_requested"] = True
+    sess["resume_requested_epoch"] = requested_epoch
+    sess["running_verified_epoch"] = None
+    sess["resume_requested_for_request_id"] = sess["maintenance_request_id"]
+    sess["resume_requested_for_nonce"] = sess["maintenance_nonce"]
+    sess["resume_requested_for_guest_instance_id"] = sess["guest_instance_id"]
+    save_session(state_dir, sess)
     append_audit(state_dir, "request_resume", f"guest_instance={sess['guest_instance_id']}")
     print("REQUEST_RESUME=PUBLISHED")
 
@@ -395,12 +455,34 @@ def cmd_verify_running(args: argparse.Namespace) -> None:
     enforce_mutation_safety(args, require_share=False)
     share_root = Path(args.share_root).resolve()
     state_dir = Path(args.state_dir).resolve()
-    _ = load_session(state_dir)
+    sess = load_session(state_dir)
     maint = share_root / "incoming" / ".os4tb_maintenance"
     ack = maint / "pause.ack"
-    if ack.exists():
-        raise SystemExit("pause_ack_still_present")
-    append_audit(state_dir, "verify_running", "pause_ack_absent")
+    pause_req = maint / "pause.request"
+    resume_req = maint / "resume.request"
+    st, state = lstat_path(maint)
+    if state != None:
+        raise SystemExit("maintenance_controls_inaccessible")
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit("maintenance_controls_symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise SystemExit("maintenance_controls_not_directory")
+    if not sess.get("guest_instance_id") or sess.get("pause_ack_sequence") is None:
+        raise SystemExit("running_verification_without_bound_pause_session")
+    if not sess.get("resume_requested"):
+        raise SystemExit("resume_not_requested")
+    if (
+        sess.get("resume_requested_for_request_id") != sess.get("maintenance_request_id")
+        or sess.get("resume_requested_for_nonce") != sess.get("maintenance_nonce")
+        or sess.get("resume_requested_for_guest_instance_id") != sess.get("guest_instance_id")
+    ):
+        raise SystemExit("resume_request_not_bound_to_current_session")
+    ensure_missing_regular(pause_req, "pause_request")
+    ensure_missing_regular(resume_req, "resume_request")
+    ensure_missing_regular(ack, "pause_ack")
+    sess["running_verified_epoch"] = now()
+    save_session(state_dir, sess)
+    append_audit(state_dir, "verify_running", "maintenance_controls_cleared")
     print("VERIFY_RUNNING=PASS")
 
 
