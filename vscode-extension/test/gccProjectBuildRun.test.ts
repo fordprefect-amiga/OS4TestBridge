@@ -760,6 +760,32 @@ test("parser rejects duplicate source/header and unsupported extensions", async 
   assert.equal((await parseProjectManifestForActiveFile(path.join(dir, "main.c"))).reason, "manifest_header_not_h_file");
 });
 
+test("parser accepts same-stem source/header pairs in one directory", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "os4tb-proj-same-stem-"));
+  await writeSource(dir, "foo.c");
+  await writeSource(dir, "helper.c");
+  await writeHeader(dir, "foo.h");
+  await writeManifest(dir, ["source=foo.c", "source=helper.c", "header=foo.h"]);
+  const parsed = await parseProjectManifestForActiveFile(path.join(dir, "foo.c"));
+  assert.equal(parsed.reason, "ok");
+});
+
+test("parser accepts equivalent basenames across distinct directories", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "os4tb-proj-stem-dirs-"));
+  await writeSource(dir, "src/module/foo.c");
+  await writeSource(dir, "src/other/bar.c");
+  await writeHeader(dir, "include/module/foo.h");
+  await writeHeader(dir, "include/other/foo.h");
+  await writeManifest(dir, [
+    "source=src/module/foo.c",
+    "source=src/other/bar.c",
+    "header=include/module/foo.h",
+    "header=include/other/foo.h"
+  ]);
+  const parsed = await parseProjectManifestForActiveFile(path.join(dir, "src/module/foo.c"));
+  assert.equal(parsed.reason, "ok");
+});
+
 test("parser rejects unknown keys and malformed lines", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "os4tb-proj-malformed-"));
   await writeSource(dir, "main.c");

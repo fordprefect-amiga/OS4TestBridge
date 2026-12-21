@@ -46,6 +46,7 @@ Directory defaults derive from `share_root`:
 - `os4tb version`
 - `os4tb check`
 - `os4tb run <request-file>`
+- `os4tb project-build-only --workspace <absolute-path> --dry-run|--submit` (project workflow wrapper; delegates submit path to stable `run` semantics)
 
 `os4tb run` preserves established Phase 4 semantics via composition of existing submit/validate helpers.
 

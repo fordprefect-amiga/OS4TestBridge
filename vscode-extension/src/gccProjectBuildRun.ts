@@ -562,12 +562,7 @@ export async function locateProjectManifestForActiveFile(
   return undefined;
 }
 
-export async function parseProjectManifestForActiveFile(activeFilePath: string): Promise<ParseProjectManifestResult> {
-  const location = await locateProjectManifestForActiveFile(activeFilePath);
-  if (!location) {
-    return { reason: "manifest_missing" };
-  }
-
+export async function parseProjectManifestAtLocation(location: ProjectManifestLocation): Promise<ParseProjectManifestResult> {
   const manifestPath = location.manifestPath;
   const projectDirectory = location.projectDirectory;
   let manifestText = "";
@@ -888,6 +883,14 @@ export async function parseProjectManifestForActiveFile(activeFilePath: string):
       debugSymbols
     }
   };
+}
+
+export async function parseProjectManifestForActiveFile(activeFilePath: string): Promise<ParseProjectManifestResult> {
+  const location = await locateProjectManifestForActiveFile(activeFilePath);
+  if (!location) {
+    return { reason: "manifest_missing" };
+  }
+  return parseProjectManifestAtLocation(location);
 }
 
 export async function readProjectToolchainPreferenceForActiveFile(

@@ -52,9 +52,9 @@ Known limitations:
 - some advanced compiler/toolchain combinations remain future work
 
 Repository/Homepage:
-- Publisher ID: USER-SUPPLIED BEFORE PUBLISH
-- Repository URL: USER-SUPPLIED BEFORE PUBLISH
-- Homepage URL: USER-SUPPLIED BEFORE PUBLISH
+- Publisher ID: CatHouseStudio
+- Repository URL: https://github.com/fordprefect-amiga/OS4TestBridge
+- Homepage URL: https://github.com/fordprefect-amiga/OS4TestBridge
 - Marketplace listing URL: USER-SUPPLIED AFTER PUBLISH
 
 Icon expectation:

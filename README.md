@@ -2,6 +2,8 @@
 
 OS4 Test Bridge — the Bridge of Light between VS Code and AmigaOS 4.
 
+![Bridge of Light Hero](docs/assets/bridge-of-light-hero.png)
+
 OS4 Test Bridge is a typed, bounded bridge for Linux-host ↔ AmigaOS 4 build/run workflows.
 
 ## What it is
@@ -69,6 +71,22 @@ Selections can remain automatic when multiple compatible tools are present.
 
 Use `OS4 Test Bridge: Build and Run Project on AmigaOS 4` (or the single-file commands) and review diagnostics in the VS Code Problems view.
 
+## Host CLI project build-only dry-run
+
+For automation without VS Code command clicks, the host CLI supports:
+
+- `os4tb project-build-only --workspace <absolute-path> --dry-run`
+- `os4tb project-build-only --workspace <absolute-path> --submit` (explicit submission path)
+
+Contract highlights:
+
+- explicit workspace path required;
+- project manifest must be unambiguous at workspace root;
+- execution policy is enforced as Build Only (`RUN_PROGRAM=no`);
+- dry-run performs full host-side parse/toolchain/staging/manifest checks and skips submission by construction.
+
+Details: [PROJECT_BUILD_ONLY_CLI.md](docs/PROJECT_BUILD_ONLY_CLI.md)
+
 ## Package components
 
 - VSIX: VS Code integration
@@ -117,13 +135,13 @@ Validated reference environment:
 - [RELEASE_DISTRIBUTION.md](docs/RELEASE_DISTRIBUTION.md)
 - [docs/distribution/](docs/distribution)
 - [RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
-- Canonical project URL placeholder: `<GITHUB_PROJECT_URL_PLACEHOLDER>`
+- Canonical project URL: `https://github.com/fordprefect-amiga/OS4TestBridge`
 
 Component versions:
 
-- Extension version: `0.0.1`
-- Host tool version: `0.1.0`
-- OS4 guest version: `0.1.0`
+- Extension version: `0.2.0`
+- Host tool version: `0.2.0`
+- OS4 guest version: `0.2.0`
 - Protocol version: `1`
 - Discovery schema version: `1`
 

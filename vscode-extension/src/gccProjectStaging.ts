@@ -24,10 +24,18 @@ export type ProjectStagingFailureReason =
   | "include_staged_path_invalid"
   | "source_outside_project_root"
   | "header_outside_project_root"
+  | "include_directory_outside_project_root"
+  | "include_directory_not_directory"
   | "destination_path_outside_staging_root"
   | "source_staging_failed"
   | "header_staging_failed"
   | "include_staged_path_not_directory"
+  | "include_tree_walk_failed"
+  | "include_tree_symlink_rejected"
+  | "include_tree_destination_conflict"
+  | "include_tree_case_collision"
+  | "include_tree_capacity_exceeded"
+  | "include_tree_staging_failed"
   | "project_manifest_staging_failed";
 
 export class ProjectStagingError extends Error {
@@ -78,9 +86,173 @@ export interface StageProjectResult {
   stagedHeaderPaths: string[];
 }
 
+const INCLUDE_TREE_MAX_FILES = 2048;
+const INCLUDE_TREE_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+
+interface IncludeTreeCapacityState {
+  fileCount: number;
+  totalBytes: number;
+}
+
+interface StagedDestinationRegistry {
+  byExactPath: Map<string, string>;
+  byCaseFoldedPath: Map<string, string>;
+}
+
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function normalizeAsManifestRelativePath(hostPath: string): string {
+  return hostPath.split(path.sep).join("/");
+}
+
+function registerStagedDestination(params: {
+  registry: StagedDestinationRegistry;
+  destinationRelativePath: string;
+  sourceIdentity: string;
+}): "new" | "already_staged" | "conflict" | "case_conflict" {
+  const foldedPath = params.destinationRelativePath.toLowerCase();
+  const existingExact = params.registry.byExactPath.get(params.destinationRelativePath);
+  if (existingExact) {
+    return existingExact === params.sourceIdentity ? "already_staged" : "conflict";
+  }
+  const existingCaseFolded = params.registry.byCaseFoldedPath.get(foldedPath);
+  if (existingCaseFolded && existingCaseFolded !== params.destinationRelativePath) {
+    return "case_conflict";
+  }
+  params.registry.byExactPath.set(params.destinationRelativePath, params.sourceIdentity);
+  params.registry.byCaseFoldedPath.set(foldedPath, params.destinationRelativePath);
+  return "new";
+}
+
+async function stageIncludeHeaderTree(params: {
+  projectRootReal: string;
+  includeRootHostPath: string;
+  includeRootRealPath: string;
+  includeRootStagedRelativePath: string;
+  stagedProjectDirectoryPath: string;
+  capacityState: IncludeTreeCapacityState;
+  destinationRegistry: StagedDestinationRegistry;
+}): Promise<void> {
+  const pending: Array<{ realDirectoryPath: string; stagedRelativeDirectoryPath: string }> = [
+    {
+      realDirectoryPath: params.includeRootRealPath,
+      stagedRelativeDirectoryPath: params.includeRootStagedRelativePath
+    }
+  ];
+
+  while (pending.length > 0) {
+    const current = pending.shift()!;
+    let entries: fsSync.Dirent[];
+    try {
+      entries = await fs.readdir(current.realDirectoryPath, { withFileTypes: true });
+    } catch (err) {
+      throw new ProjectStagingError("include_tree_walk_failed", (err as Error).message);
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      const entryHostPath = path.join(current.realDirectoryPath, entry.name);
+      const entryStagedRelativePath = `${current.stagedRelativeDirectoryPath}/${entry.name}`;
+
+      if (entry.isSymbolicLink()) {
+        throw new ProjectStagingError(
+          "include_tree_symlink_rejected",
+          `${params.includeRootHostPath}:${entryStagedRelativePath}`
+        );
+      }
+
+      if (entry.isDirectory()) {
+        let childRealPath = "";
+        try {
+          childRealPath = await fs.realpath(entryHostPath);
+        } catch (err) {
+          throw new ProjectStagingError("include_tree_walk_failed", (err as Error).message);
+        }
+        if (!isInside(params.projectRootReal, childRealPath)) {
+          throw new ProjectStagingError("include_directory_outside_project_root", childRealPath);
+        }
+        const stagedDirectoryPath = resolveDestinationPath(
+          params.stagedProjectDirectoryPath,
+          entryStagedRelativePath,
+          "destination_path_outside_staging_root"
+        );
+        try {
+          await fs.mkdir(stagedDirectoryPath, { recursive: true });
+        } catch (err) {
+          throw new ProjectStagingError("include_tree_staging_failed", (err as Error).message);
+        }
+        pending.push({
+          realDirectoryPath: childRealPath,
+          stagedRelativeDirectoryPath: entryStagedRelativePath
+        });
+        continue;
+      }
+
+      if (!entry.isFile()) {
+        throw new ProjectStagingError("include_tree_walk_failed", `${entryStagedRelativePath}:unsupported_entry_type`);
+      }
+      if (path.extname(entry.name).toLowerCase() !== ".h") {
+        continue;
+      }
+
+      let headerRealPath = "";
+      try {
+        headerRealPath = await fs.realpath(entryHostPath);
+      } catch (err) {
+        throw new ProjectStagingError("include_tree_walk_failed", (err as Error).message);
+      }
+      if (!isInside(params.projectRootReal, headerRealPath)) {
+        throw new ProjectStagingError("include_directory_outside_project_root", headerRealPath);
+      }
+
+      const destinationAction = registerStagedDestination({
+        registry: params.destinationRegistry,
+        destinationRelativePath: entryStagedRelativePath,
+        sourceIdentity: headerRealPath
+      });
+      if (destinationAction === "already_staged") {
+        continue;
+      }
+      if (destinationAction === "conflict") {
+        throw new ProjectStagingError("include_tree_destination_conflict", entryStagedRelativePath);
+      }
+      if (destinationAction === "case_conflict") {
+        throw new ProjectStagingError("include_tree_case_collision", entryStagedRelativePath);
+      }
+
+      let headerStat;
+      try {
+        headerStat = await fs.stat(headerRealPath);
+      } catch (err) {
+        throw new ProjectStagingError("include_tree_walk_failed", (err as Error).message);
+      }
+      const nextFileCount = params.capacityState.fileCount + 1;
+      const nextTotalBytes = params.capacityState.totalBytes + headerStat.size;
+      if (nextFileCount > INCLUDE_TREE_MAX_FILES || nextTotalBytes > INCLUDE_TREE_MAX_TOTAL_BYTES) {
+        throw new ProjectStagingError(
+          "include_tree_capacity_exceeded",
+          `${nextFileCount}:${nextTotalBytes}`
+        );
+      }
+
+      const stagedHeaderPath = resolveDestinationPath(
+        params.stagedProjectDirectoryPath,
+        entryStagedRelativePath,
+        "destination_path_outside_staging_root"
+      );
+      try {
+        await fs.mkdir(path.dirname(stagedHeaderPath), { recursive: true });
+        await fs.copyFile(headerRealPath, stagedHeaderPath, fsSync.constants.COPYFILE_EXCL);
+      } catch (err) {
+        throw new ProjectStagingError("include_tree_staging_failed", (err as Error).message);
+      }
+      params.capacityState.fileCount = nextFileCount;
+      params.capacityState.totalBytes = nextTotalBytes;
+    }
+  }
 }
 
 async function resolveExistingDirectoryRoot(
@@ -177,6 +349,11 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
 
   const stagedSourcePaths: string[] = [];
   const stagedHeaderPaths: string[] = [];
+  const includeTreeCapacityState: IncludeTreeCapacityState = { fileCount: 0, totalBytes: 0 };
+  const stagedDestinationRegistry: StagedDestinationRegistry = {
+    byExactPath: new Map<string, string>(),
+    byCaseFoldedPath: new Map<string, string>()
+  };
 
   for (let i = 0; i < params.sourceFilePaths.length; i += 1) {
     const stagedRelativePath = params.sourceStagedRelativePaths[i];
@@ -185,7 +362,11 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
     if (!isValidProjectRelativePath(stagedRelativePath, expectedExtension)) {
       throw new ProjectStagingError("source_staged_path_invalid", stagedRelativePath);
     }
-    await ensurePathInsideProjectRoot(projectRootReal, params.sourceFilePaths[i], "source_outside_project_root");
+    const sourceRealPath = await ensurePathInsideProjectRoot(
+      projectRootReal,
+      params.sourceFilePaths[i],
+      "source_outside_project_root"
+    );
     const stagedPath = resolveDestinationPath(
       stagedProjectDirectoryPath,
       stagedRelativePath,
@@ -197,6 +378,11 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
     } catch (err) {
       throw new ProjectStagingError("source_staging_failed", (err as Error).message);
     }
+    registerStagedDestination({
+      registry: stagedDestinationRegistry,
+      destinationRelativePath: stagedRelativePath,
+      sourceIdentity: sourceRealPath
+    });
     stagedSourcePaths.push(stagedRelativePath);
   }
 
@@ -205,7 +391,11 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
     if (!isValidProjectRelativePath(stagedRelativePath, ".h")) {
       throw new ProjectStagingError("header_staged_path_invalid", stagedRelativePath);
     }
-    await ensurePathInsideProjectRoot(projectRootReal, params.headerFilePaths[i], "header_outside_project_root");
+    const headerRealPath = await ensurePathInsideProjectRoot(
+      projectRootReal,
+      params.headerFilePaths[i],
+      "header_outside_project_root"
+    );
     const stagedPath = resolveDestinationPath(
       stagedProjectDirectoryPath,
       stagedRelativePath,
@@ -217,13 +407,43 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
     } catch (err) {
       throw new ProjectStagingError("header_staging_failed", (err as Error).message);
     }
+    registerStagedDestination({
+      registry: stagedDestinationRegistry,
+      destinationRelativePath: stagedRelativePath,
+      sourceIdentity: headerRealPath
+    });
     stagedHeaderPaths.push(stagedRelativePath);
   }
 
   for (let i = 0; i < params.includeStagedRelativePaths.length; i += 1) {
+    const includeDirectoryHostPath = params.includeDirectoryPaths[i];
     const stagedRelativePath = params.includeStagedRelativePaths[i];
     if (!isValidProjectRelativePath(stagedRelativePath)) {
       throw new ProjectStagingError("include_staged_path_invalid", stagedRelativePath);
+    }
+    const includeDirectoryRealPath = await ensurePathInsideProjectRoot(
+      projectRootReal,
+      includeDirectoryHostPath,
+      "include_directory_outside_project_root"
+    );
+    let includeDirectoryStats: fsSync.Stats | undefined;
+    try {
+      const includeDirectoryLStat = await fs.lstat(includeDirectoryHostPath);
+      if (includeDirectoryLStat.isSymbolicLink()) {
+        throw new ProjectStagingError(
+          "include_tree_symlink_rejected",
+          normalizeAsManifestRelativePath(includeDirectoryHostPath)
+        );
+      }
+      includeDirectoryStats = await fs.stat(includeDirectoryRealPath);
+    } catch (err) {
+      if (err instanceof ProjectStagingError) {
+        throw err;
+      }
+      throw new ProjectStagingError("include_directory_not_directory", (err as Error).message);
+    }
+    if (!includeDirectoryStats?.isDirectory()) {
+      throw new ProjectStagingError("include_directory_not_directory", includeDirectoryHostPath);
     }
     const stagedDirectoryPath = resolveDestinationPath(
       stagedProjectDirectoryPath,
@@ -241,6 +461,15 @@ export async function stageProjectBuildRunInputs(params: StageProjectInputs): Pr
       }
       await fs.mkdir(stagedDirectoryPath, { recursive: true });
     }
+    await stageIncludeHeaderTree({
+      projectRootReal,
+      includeRootHostPath: includeDirectoryHostPath,
+      includeRootRealPath: includeDirectoryRealPath,
+      includeRootStagedRelativePath: stagedRelativePath,
+      stagedProjectDirectoryPath,
+      capacityState: includeTreeCapacityState,
+      destinationRegistry: stagedDestinationRegistry
+    });
   }
 
   const projectManifestPath = resolveDestinationPath(

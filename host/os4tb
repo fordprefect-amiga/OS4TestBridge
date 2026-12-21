@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OS4TB_TOOL_VERSION="0.1.0"
+OS4TB_TOOL_VERSION="0.2.0"
 OS4TB_PROTOCOL_VERSION="1"
 OS4TB_MAX_CONFIG_BYTES=8192
 
@@ -33,6 +33,7 @@ usage() {
   cat <<'EOF'
 usage:
   os4tb [--config <path>] run [--timeout <seconds>] <request-file>
+  os4tb [--config <path>] project-build-only --workspace <absolute-path> [--dry-run|--submit] [--toolchain-cache <absolute-path>]
   os4tb [--config <path>] check
   os4tb version
 EOF
@@ -221,6 +222,27 @@ cmd_run() {
   "$HELPER_RUN" --timeout "$effective_timeout_seconds" "$request_file"
 }
 
+cmd_project_build_only() {
+  local node_script="$ROOT/vscode-extension/out/src/projectBuildOnlyCli.js"
+  if [[ ! -f "$node_script" ]]; then
+    echo "OS4TB_PROJECT_BUILD_ONLY_FINAL=FAIL"
+    echo "OS4TB_PROJECT_BUILD_ONLY_REASON=project_build_only_cli_missing"
+    echo "OS4TB_PROJECT_BUILD_ONLY_HINT=run_npm_compile_in_vscode_extension"
+    exit 6
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    echo "OS4TB_PROJECT_BUILD_ONLY_FINAL=FAIL"
+    echo "OS4TB_PROJECT_BUILD_ONLY_REASON=node_missing"
+    exit 6
+  fi
+
+  if [[ -n "$CONFIG_PATH" ]]; then
+    node "$node_script" --config-override "$CONFIG_PATH" "$@"
+  else
+    node "$node_script" "$@"
+  fi
+}
+
 main() {
   local cmd=""
   while [[ $# -gt 0 ]]; do
@@ -245,6 +267,11 @@ main() {
         shift
         break
         ;;
+      project-build-only)
+        cmd="project-build-only"
+        shift
+        break
+        ;;
       --help|-h)
         usage
         exit 0
@@ -261,6 +288,7 @@ main() {
     version) cmd_version ;;
     check) cmd_check "$@" ;;
     run) cmd_run "$@" ;;
+    project-build-only) cmd_project_build_only "$@" ;;
     *)
       usage
       exit 6

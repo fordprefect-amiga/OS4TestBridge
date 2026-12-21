@@ -349,6 +349,7 @@ test("propagates source copy failure and does not return success", async () => {
 test("fails when include staged path resolves to non-directory", async () => {
   const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-type-");
   const src = await writeFileRelative(projectRoot, "src/main.c", "int main(void){return 0;}\n");
+  await writeFileRelative(projectRoot, "include/local.h", "#define LOCAL 1\n");
 
   await assert.rejects(
     stageProjectBuildRunInputs({
@@ -357,10 +358,10 @@ test("fails when include staged path resolves to non-directory", async () => {
       stagedProjectDirectoryBasename: "project_req_8",
       sourceFilePaths: [src],
       headerFilePaths: [],
-      includeDirectoryPaths: [path.join(projectRoot, "src/main.c")],
-      sourceStagedRelativePaths: ["src/main.c"],
+      includeDirectoryPaths: [path.join(projectRoot, "include")],
+      sourceStagedRelativePaths: ["src/include.c"],
       headerStagedRelativePaths: [],
-      includeStagedRelativePaths: ["src/main.c"],
+      includeStagedRelativePaths: ["src/include.c"],
       manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
       manifestMode: {
         kind: "gcc",
@@ -371,6 +372,162 @@ test("fails when include staged path resolves to non-directory", async () => {
       }
     }),
     (err: unknown) => err instanceof ProjectStagingError && err.reason === "include_staged_path_not_directory"
+  );
+});
+
+test("stages nested include headers and ignores non-headers", async () => {
+  const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-tree-");
+  const src = await writeFileRelative(projectRoot, "src/main.c", "#include \"cfg/config.h\"\nint main(void){return 0;}\n");
+  await writeFileRelative(projectRoot, "include/cfg/config.h", "#define CFG 1\n");
+  await writeFileRelative(projectRoot, "include/cfg/internal/detail.h", "#define DETAIL 1\n");
+  await writeFileRelative(projectRoot, "include/cfg/generated.tmp", "ignore me\n");
+
+  const result = await stageProjectBuildRunInputs({
+    projectRoot,
+    stagingRoot,
+    stagedProjectDirectoryBasename: "project_req_include_tree",
+    sourceFilePaths: [src],
+    headerFilePaths: [],
+    includeDirectoryPaths: [path.join(projectRoot, "include")],
+    sourceStagedRelativePaths: ["src/main.c"],
+    headerStagedRelativePaths: [],
+    includeStagedRelativePaths: ["include"],
+    manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
+    manifestMode: {
+      kind: "gcc",
+      sourceKinds: ["c"],
+      defineEntries: [],
+      libraryNames: [],
+      buildProfile: { cStandard: "c11", warningLevel: "strict", optimization: "none", debugSymbols: "no" }
+    }
+  });
+
+  const stagedConfig = path.join(result.stagedProjectDirectoryPath, "include/cfg/config.h");
+  const stagedDetail = path.join(result.stagedProjectDirectoryPath, "include/cfg/internal/detail.h");
+  const skippedNonHeader = path.join(result.stagedProjectDirectoryPath, "include/cfg/generated.tmp");
+  assert.equal(sha256(await fs.readFile(stagedConfig)), sha256(await fs.readFile(path.join(projectRoot, "include/cfg/config.h"))));
+  assert.equal(sha256(await fs.readFile(stagedDetail)), sha256(await fs.readFile(path.join(projectRoot, "include/cfg/internal/detail.h"))));
+  await assert.rejects(fs.stat(skippedNonHeader), (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT");
+});
+
+test("keeps explicit header staging alongside include tree without duplicate failure", async () => {
+  const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-explicit-");
+  const src = await writeFileRelative(projectRoot, "src/main.c", "#include \"include/common.h\"\nint main(void){return 0;}\n");
+  const header = await writeFileRelative(projectRoot, "include/common.h", "#define COMMON 1\n");
+
+  const result = await stageProjectBuildRunInputs({
+    projectRoot,
+    stagingRoot,
+    stagedProjectDirectoryBasename: "project_req_include_explicit",
+    sourceFilePaths: [src],
+    headerFilePaths: [header],
+    includeDirectoryPaths: [path.join(projectRoot, "include")],
+    sourceStagedRelativePaths: ["src/main.c"],
+    headerStagedRelativePaths: ["include/common.h"],
+    includeStagedRelativePaths: ["include"],
+    manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
+    manifestMode: {
+      kind: "gcc",
+      sourceKinds: ["c"],
+      defineEntries: [],
+      libraryNames: [],
+      buildProfile: { cStandard: "c11", warningLevel: "strict", optimization: "none", debugSymbols: "no" }
+    }
+  });
+
+  const stagedHeader = path.join(result.stagedProjectDirectoryPath, "include/common.h");
+  assert.equal(sha256(await fs.readFile(stagedHeader)), sha256(await fs.readFile(header)));
+});
+
+test("rejects symlinks while walking include tree", async () => {
+  const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-symlink-");
+  const src = await writeFileRelative(projectRoot, "src/main.c", "int main(void){return 0;}\n");
+  const includeDir = path.join(projectRoot, "include");
+  await fs.mkdir(includeDir, { recursive: true });
+  await fs.writeFile(path.join(projectRoot, "outside.h"), "#define OUTSIDE 1\n", "utf8");
+  await fs.symlink(path.join(projectRoot, "outside.h"), path.join(includeDir, "link.h"));
+
+  await assert.rejects(
+    stageProjectBuildRunInputs({
+      projectRoot,
+      stagingRoot,
+      stagedProjectDirectoryBasename: "project_req_include_symlink",
+      sourceFilePaths: [src],
+      headerFilePaths: [],
+      includeDirectoryPaths: [includeDir],
+      sourceStagedRelativePaths: ["src/main.c"],
+      headerStagedRelativePaths: [],
+      includeStagedRelativePaths: ["include"],
+      manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
+      manifestMode: {
+        kind: "gcc",
+        sourceKinds: ["c"],
+        defineEntries: [],
+        libraryNames: [],
+        buildProfile: { cStandard: "c11", warningLevel: "strict", optimization: "none", debugSymbols: "no" }
+      }
+    }),
+    (err: unknown) => err instanceof ProjectStagingError && err.reason === "include_tree_symlink_rejected"
+  );
+});
+
+test("rejects case-fold destination collisions in include tree", async () => {
+  const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-casefold-");
+  const src = await writeFileRelative(projectRoot, "src/main.c", "int main(void){return 0;}\n");
+  await writeFileRelative(projectRoot, "include/Foo.h", "#define FOO 1\n");
+  await writeFileRelative(projectRoot, "include/foo.h", "#define foo 1\n");
+
+  await assert.rejects(
+    stageProjectBuildRunInputs({
+      projectRoot,
+      stagingRoot,
+      stagedProjectDirectoryBasename: "project_req_include_casefold",
+      sourceFilePaths: [src],
+      headerFilePaths: [],
+      includeDirectoryPaths: [path.join(projectRoot, "include")],
+      sourceStagedRelativePaths: ["src/main.c"],
+      headerStagedRelativePaths: [],
+      includeStagedRelativePaths: ["include"],
+      manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
+      manifestMode: {
+        kind: "gcc",
+        sourceKinds: ["c"],
+        defineEntries: [],
+        libraryNames: [],
+        buildProfile: { cStandard: "c11", warningLevel: "strict", optimization: "none", debugSymbols: "no" }
+      }
+    }),
+    (err: unknown) => err instanceof ProjectStagingError && err.reason === "include_tree_case_collision"
+  );
+});
+
+test("rejects include tree when staged header bytes exceed cap", async () => {
+  const { projectRoot, stagingRoot } = await createTempRoots("os4tb-stage-include-capacity-");
+  const src = await writeFileRelative(projectRoot, "src/main.c", "int main(void){return 0;}\n");
+  const oversizedHeader = "A".repeat(16 * 1024 * 1024 + 1024);
+  await writeFileRelative(projectRoot, "include/big.h", oversizedHeader);
+
+  await assert.rejects(
+    stageProjectBuildRunInputs({
+      projectRoot,
+      stagingRoot,
+      stagedProjectDirectoryBasename: "project_req_include_capacity",
+      sourceFilePaths: [src],
+      headerFilePaths: [],
+      includeDirectoryPaths: [path.join(projectRoot, "include")],
+      sourceStagedRelativePaths: ["src/main.c"],
+      headerStagedRelativePaths: [],
+      includeStagedRelativePaths: ["include"],
+      manifestBasename: PROJECT_GUEST_MANIFEST_FILENAME,
+      manifestMode: {
+        kind: "gcc",
+        sourceKinds: ["c"],
+        defineEntries: [],
+        libraryNames: [],
+        buildProfile: { cStandard: "c11", warningLevel: "strict", optimization: "none", debugSymbols: "no" }
+      }
+    }),
+    (err: unknown) => err instanceof ProjectStagingError && err.reason === "include_tree_capacity_exceeded"
   );
 });
 

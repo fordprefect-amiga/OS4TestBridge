@@ -256,3 +256,13 @@ test("phase7e adapter infers missing source type from extension and keeps bounds
   assert.match(source, /return 3;/);
   assert.match(source, /#define OS4TB_GCC_PROJECT_MAX_SOURCES 64/);
 });
+
+test("phase7e adapter allows same-stem source/header pairs while preserving header duplicate protection", async () => {
+  const source = await readAdapterSource();
+  assert.doesNotMatch(
+    source,
+    /strncmp\(source_names\[i\], header_names\[j\], source_len - 2U\) == 0[\s\S]*return 4;/
+  );
+  assert.match(source, /if \(i != j && strcmp\(header_names\[i\], header_names\[j\]\) == 0\) \{/);
+  assert.match(source, /if \(header_seen\[index\]\) \{/);
+});

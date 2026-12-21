@@ -1495,18 +1495,7 @@ static int parse_project_manifest_file(
             return 3;
         }
     }
-    for (i = 0; i < source_count; i += 1) {
-        int j = 0;
-        for (j = 0; j < header_count; j += 1) {
-            size_t source_len = strlen(source_names[i]);
-            size_t header_len = strlen(header_names[j]);
-            if (source_len > 2U && header_len > 2U &&
-                strncmp(source_names[i], header_names[j], source_len - 2U) == 0 &&
-                (source_len - 2U) == (header_len - 2U)) {
-                return 4;
-            }
-        }
-    }
+    /* Matching .c/.h stems are valid; duplicate-path protection remains enforced separately. */
     for (i = 0; i < header_count; i += 1) {
         int j = 0;
         for (j = 0; j < header_count; j += 1) {

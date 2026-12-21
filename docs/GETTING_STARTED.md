@@ -21,7 +21,7 @@ Install the host package so `os4tb` is available either:
 
 ## 3) Install the AmigaOS 4 guest package (AmigaOS 4 guest)
 
-Extract `OS4TestBridge_OS4_0.1.0.lha` on AmigaOS 4 to create the `OS4TestBridge` drawer.
+Extract `OS4TestBridge_OS4_0.2.0.lha` on AmigaOS 4 to create the `OS4TestBridge` drawer.
 Review:
 
 - `Docs/INSTALL.txt`
@@ -94,6 +94,19 @@ os4tb --config /path/to/your/os4tb.conf run /path/to/request.req
 ```
 
 The command handles request validation, safe submit, wait, and result/artifact validation.
+
+## Optional host CLI project Build Only dry-run (Linux host)
+
+```bash
+os4tb project-build-only --workspace /absolute/path/to/workspace --dry-run
+```
+
+Notes:
+
+- Uses workspace `.os4tb-project` plus workspace `.vscode/settings.json` (`os4TestBridge.configPath`, `os4TestBridge.gccProjectBuildRunPayloadName`, `os4TestBridge.gccBuildRunTimeoutSeconds`, `os4TestBridge.generatedRequestDirectory`).
+- Enforces Build Only (`RUN_PROGRAM=no`).
+- Dry-run stages and validates manifest/request contract without submitting to the guest queue.
+- Submission is a separate explicit action (`--submit`), not the default.
 
 Timeout guidance:
 

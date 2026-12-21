@@ -1,8 +1,39 @@
 # OS4 Test Bridge VS Code Extension
 
+![Bridge of Light Hero](https://raw.githubusercontent.com/fordprefect-amiga/OS4TestBridge/main/docs/assets/bridge-of-light-hero.png)
+
+![OS4 Test Bridge Icon](https://raw.githubusercontent.com/fordprefect-amiga/OS4TestBridge/main/docs/assets/os4-test-bridge-icon.png)
+
 This extension is a thin adapter over the standalone OS4 Test Bridge CLI.
 
 It does not reimplement bridge behavior. Bridge semantics remain in backend tools.
+
+## What this extension does
+
+OS4 Test Bridge integrates VS Code with typed, bounded OS4 Test Bridge workflows.
+It helps you run target checks, discover toolchains, initialize project manifests,
+and execute structured build/run requests against an AmigaOS 4 guest through the
+Linux host bridge.
+
+The extension does not provide an AmigaOS runtime, compiler toolchain, or remote
+shell environment by itself.
+
+## Prerequisites
+
+- Linux host with OS4 Test Bridge host package installed.
+- AmigaOS 4.1 guest with OS4 Test Bridge guest runtime installed.
+- Shared host/guest transport directories configured for bridge workflows.
+- VS Code with this extension installed and configured.
+
+## Basic workflow
+
+1. Install/configure host and OS4 bridge (`docs/GETTING_STARTED.md`).
+2. Run `OS4 Test Bridge: Select Target Configuration`.
+3. Run `OS4 Test Bridge: Initialize Project`.
+4. Run `OS4 Test Bridge: Inspect AmigaOS 4 SDK / Toolchains`.
+5. Optionally run `OS4 Test Bridge: Select Project Toolchain` or `OS4 Test Bridge: Select Project Assembler`.
+6. Run `OS4 Test Bridge: Build and Run Project on AmigaOS 4` or `OS4 Test Bridge: Build Project (No Run) on AmigaOS 4`.
+7. Review Problems output in the shared `os4TestBridge.gcc` diagnostics collection.
 
 ## Release status
 
@@ -29,8 +60,8 @@ Notes:
 
 Current component versions:
 
-- Extension version: `0.0.1`
-- Host tool version: `0.1.0`
+- Extension version: `0.2.0`
+- Host tool version: `0.2.0`
 - Protocol version: `1`
 - Discovery schema version: `1`
 
@@ -87,6 +118,17 @@ Phase 6A closure tokens:
 - `OS4 Test Bridge: Select Project Toolchain`
 - `OS4 Test Bridge: Select Project Assembler`
 
+## Non-GUI automation entrypoint
+
+Host CLI includes a project build-only automation path:
+
+```bash
+os4tb project-build-only --workspace <absolute-path> --dry-run
+```
+
+Use `--submit` only when explicitly authorized to enqueue one request.
+See [PROJECT_BUILD_ONLY_CLI.md](https://github.com/fordprefect-amiga/OS4TestBridge/blob/main/docs/PROJECT_BUILD_ONLY_CLI.md) for full contract and output schema.
+
 ## Required settings
 
 - `os4TestBridge.executablePath`
@@ -109,16 +151,6 @@ Optional:
 - `os4TestBridge.gccDiagnosticsTimeoutSeconds` (default 120)
 - `os4TestBridge.gccCompileTimeoutSeconds` (default 120)
 - `os4TestBridge.gccBuildRunTimeoutSeconds` (default 180)
-
-## First-use sequence
-
-1. Install/configure host and OS4 bridge (`docs/GETTING_STARTED.md`).
-2. Run `OS4 Test Bridge: Select Target Configuration`.
-3. Run `OS4 Test Bridge: Initialize Project`.
-4. Run `OS4 Test Bridge: Inspect AmigaOS 4 SDK / Toolchains`.
-5. Optionally run `OS4 Test Bridge: Select Project Toolchain` or `OS4 Test Bridge: Select Project Assembler`.
-6. Run `OS4 Test Bridge: Build and Run Project on AmigaOS 4`.
-7. Review Problems output in the shared `os4TestBridge.gcc` diagnostics collection.
 
 Timeout model:
 
@@ -325,6 +357,23 @@ Failure behavior is explicit and deterministic; malformed or oversized discovery
 - No breakpoints/stepping/variable inspection.
 - No artifact browser/navigation yet.
 - No continuous monitoring/polling.
+
+## Troubleshooting
+
+- Start with `OS4 Test Bridge: Check Target` and resolve surfaced errors before build/run commands.
+- Use `OS4 Test Bridge: Inspect AmigaOS 4 SDK / Toolchains` to verify discovered toolchain state.
+- Review bridge artifacts and diagnostics emitted by command results for bounded failure reasons.
+
+## Issues and support
+
+- Report issues at:
+  https://github.com/fordprefect-amiga/OS4TestBridge/issues
+- Include command used, relevant diagnostics, and environment details (host, guest, toolchain).
+
+## Repository and license
+
+- Repository: https://github.com/fordprefect-amiga/OS4TestBridge
+- License: MIT (see [LICENSE](https://github.com/fordprefect-amiga/OS4TestBridge/blob/main/LICENSE))
 
 ## Future optional developer-tool adapters (not current features)
 

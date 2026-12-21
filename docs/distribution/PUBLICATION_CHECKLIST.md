@@ -5,7 +5,7 @@
 - [x] Engineering release closed (Phase 7K Slice 3)
 - [x] Runtime/protocol/guest behavior unchanged during publication closure
 - [x] Final validation baseline recorded:
-  - FINAL_TEST_COUNT=354
+  - FINAL_TEST_COUNT=359
   - FINAL_TEST_RESULT=PASS
   - FINAL_SECURITY_RESULT=PASS
   - FINAL_CROSSBUILD_RESULT=PASS
@@ -23,12 +23,12 @@
 
 ## FINAL DISTRIBUTABLE ARTIFACTS
 
-- `os4-test-bridge-20261113T192848Z.vsix`
-  - SHA256: `50b8777206093ebaf1ebebbba0cad016657066f8c9573c9ef2b14752f4288175`
-- `os4-test-bridge-host-0.1.0.tar.gz`
-  - SHA256: `d5073fe23d859fd82fc950335bfa691837ef4540bc2e448496fde2f2ff39185c`
-- `OS4TestBridge_OS4_0.1.0.lha`
-  - SHA256: `f4fd45f00e2be9e38fe3d3c1f5d0c8f8993281baad23f0811161e2c2a96d6c0d`
+- `CatHouseStudio.os4-test-bridge-0.2.0.vsix`
+  - SHA256: `51660dea6166aceb0c65fca844eaf33b3d66c009139bafba4b47a19732430169`
+- `os4-test-bridge-host-0.2.0.tar.gz`
+  - SHA256: `02067bd6737f612281789f8e4d9f86b2ceb09ed13ca612cdc36219de1663abd7`
+- `OS4TestBridge_OS4_0.2.0.lha`
+  - SHA256: `241bf1b2b44ee4278c4352a8002fbaaf645ffeceb000098dad747686fdcc0f54`
 
 ## USER-SUPPLIED ACCOUNT FIELDS
 
@@ -52,3 +52,5 @@
 - [ ] Replace artifact download URL placeholders in GitHub release text
 - [ ] Record Marketplace listing URL in Marketplace draft metadata
 - [ ] Record Aminet and OS4Depot public listing URLs
+
+Historical v0.1.0 publication checklist: `docs/distribution/PUBLICATION_CHECKLIST_v0.1.0.md`

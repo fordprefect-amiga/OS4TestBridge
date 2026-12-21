@@ -1,8 +1,8 @@
-# OS4 Test Bridge 0.1.0
+# OS4 Test Bridge 0.2.0
 
 ## Release title
 
-OS4 Test Bridge 0.1.0 — VS Code + Linux host + AmigaOS 4 guest distribution set
+OS4 Test Bridge 0.2.0 — VS Code + Linux host + AmigaOS 4 guest distribution set
 
 ## Overview
 
@@ -27,18 +27,18 @@ This is an engineering safety model, not a formal security certification.
 
 ## Artifacts
 
-- `os4-test-bridge-20261113T192848Z.vsix` (VS Code extension package)
-- `os4-test-bridge-host-0.1.0.tar.gz` (Linux host package)
-- `OS4TestBridge_OS4_0.1.0.lha` (AmigaOS 4 guest package)
+- `CatHouseStudio.os4-test-bridge-0.2.0.vsix` (VS Code extension package)
+- `os4-test-bridge-host-0.2.0.tar.gz` (Linux host package)
+- `OS4TestBridge_OS4_0.2.0.lha` (AmigaOS 4 guest package)
 
 ## SHA256
 
-- `os4-test-bridge-20261113T192848Z.vsix`  
-  `50b8777206093ebaf1ebebbba0cad016657066f8c9573c9ef2b14752f4288175`
-- `os4-test-bridge-host-0.1.0.tar.gz`  
-  `d5073fe23d859fd82fc950335bfa691837ef4540bc2e448496fde2f2ff39185c`
-- `OS4TestBridge_OS4_0.1.0.lha`  
-  `f4fd45f00e2be9e38fe3d3c1f5d0c8f8993281baad23f0811161e2c2a96d6c0d`
+- `CatHouseStudio.os4-test-bridge-0.2.0.vsix`  
+  `51660dea6166aceb0c65fca844eaf33b3d66c009139bafba4b47a19732430169`
+- `os4-test-bridge-host-0.2.0.tar.gz`  
+  `02067bd6737f612281789f8e4d9f86b2ceb09ed13ca612cdc36219de1663abd7`
+- `OS4TestBridge_OS4_0.2.0.lha`  
+  `241bf1b2b44ee4278c4352a8002fbaaf645ffeceb000098dad747686fdcc0f54`
 
 ## Validated environment
 
@@ -70,4 +70,6 @@ License: MIT. See the repository LICENSE file for details.
 ## Project links
 
 - Repository URL: https://github.com/fordprefect-amiga/OS4TestBridge
-- Release URL: https://github.com/fordprefect-amiga/OS4TestBridge/releases/tag/v0.1.0
+- Release URL: https://github.com/fordprefect-amiga/OS4TestBridge/releases/tag/v0.2.0
+
+Historical v0.1.0 release record: `docs/distribution/GITHUB_RELEASE_v0.1.0.md`

@@ -37,10 +37,11 @@ import {
   classifyProjectSourceRelativePath,
   isValidProjectRelativePath,
   locateProjectManifestForActiveFile,
+  parseProjectManifestAtLocation,
   ProjectBuildProfile,
+  ProjectManifestLocation,
   ProjectSourceKind,
   ProjectResolvedToolchainProfile,
-  parseProjectManifestForActiveFile,
   readProjectAssemblerPreferenceForActiveFile,
   readProjectToolchainPreferenceForActiveFile,
   setProjectAssemblerPreferenceForActiveFile,
@@ -105,6 +106,11 @@ import {
 } from "./toolchainSelection";
 import { buildWorkflowFailMessage, buildWorkflowPassMessage } from "./workflowMessages";
 import { ProjectStagingError, stageProjectBuildRunInputs } from "./gccProjectStaging";
+import {
+  ProjectManifestCandidate,
+  resolveProjectCommandSettings,
+  selectProjectManifestCandidate
+} from "./projectCommandResolution";
 import {
   BOOTSTRAP_SOURCE_EXCLUDE_GLOB,
   BOOTSTRAP_SOURCE_GLOB,
@@ -338,8 +344,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-function getConfig(): ExtensionConfig {
-  const config = vscode.workspace.getConfiguration("os4TestBridge");
+function getConfig(resource?: vscode.Uri): ExtensionConfig {
+  const config = vscode.workspace.getConfiguration("os4TestBridge", resource);
   const executablePath = config.get<string>("executablePath", "os4tb").trim();
   const configPath = config.get<string>("configPath", "").trim();
   const timeoutSettings = resolveTimeoutSettings(
@@ -2004,8 +2010,8 @@ async function runBuildAndRunMultiFileProjectCommand(
     output,
     status,
     gccProblems,
-    activeFilePath: editor!.document.uri.fsPath,
     projectRoot: path.dirname(editor!.document.uri.fsPath),
+    projectRootUri: vscode.Uri.file(path.dirname(editor!.document.uri.fsPath)),
     sourceFilePaths: [twoFile.mainPath, twoFile.helperPath],
     sourceKinds: ["c", "c"],
     headerFilePaths: [],
@@ -2019,6 +2025,7 @@ async function runBuildAndRunMultiFileProjectCommand(
       debugSymbols: OS4TB_GCC_PROJECT_DEFAULT_DEBUG_SYMBOLS
     },
     toolchainId: undefined,
+    assemblerId: undefined,
     sourceStagedRelativePaths: [
       buildProjectStagedSourceBasename("ignored", 0),
       buildProjectStagedSourceBasename("ignored", 1)
@@ -2050,6 +2057,56 @@ async function runBuildOnlyProjectCommand(
   await runProjectCommand(context, output, status, gccProblems, "build_only");
 }
 
+async function discoverWorkspaceProjectManifestCandidates(): Promise<ProjectManifestCandidate[]> {
+  const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+  const candidates: ProjectManifestCandidate[] = [];
+  for (const workspaceFolder of workspaceFolders) {
+    const manifestPath = path.join(workspaceFolder.uri.fsPath, PROJECT_MANIFEST_FILENAME);
+    try {
+      const stat = await fs.stat(manifestPath);
+      if (stat.isFile()) {
+        candidates.push({
+          projectDirectory: workspaceFolder.uri.fsPath,
+          manifestPath
+        });
+      }
+    } catch {
+      // ignore non-project workspace folders
+    }
+  }
+  return candidates;
+}
+
+async function resolveSelectedProjectManifestLocation(): Promise<{
+  reason: "ok";
+  location: ProjectManifestLocation;
+} | {
+  reason: "manifest_missing" | "manifest_ambiguous";
+}> {
+  const editor = vscode.window.activeTextEditor;
+  const activeFilePath = editor?.document.uri.scheme === "file" ? editor.document.uri.fsPath : undefined;
+  const workspaceCandidates = await discoverWorkspaceProjectManifestCandidates();
+  const selectedWorkspaceCandidate = selectProjectManifestCandidate(workspaceCandidates, activeFilePath);
+  if (selectedWorkspaceCandidate.reason === "ok" && selectedWorkspaceCandidate.selected) {
+    return {
+      reason: "ok",
+      location: selectedWorkspaceCandidate.selected
+    };
+  }
+  if (selectedWorkspaceCandidate.reason === "ambiguous_project_manifest") {
+    return { reason: "manifest_ambiguous" };
+  }
+
+  if (activeFilePath) {
+    const location = await locateProjectManifestForActiveFile(activeFilePath);
+    if (location) {
+      return { reason: "ok", location };
+    }
+  }
+
+  return { reason: "manifest_missing" };
+}
+
 async function runProjectCommand(
   context: vscode.ExtensionContext,
   output: vscode.OutputChannel,
@@ -2057,27 +2114,22 @@ async function runProjectCommand(
   gccProblems: vscode.DiagnosticCollection,
   executionPolicy: "build_and_run" | "build_only"
 ): Promise<void> {
-  const editor = vscode.window.activeTextEditor;
-  const documentCheck = validateBuildRunDocument({
-    hasEditor: !!editor,
-    isUntitled: editor?.document.isUntitled ?? false,
-    uriScheme: editor?.document.uri.scheme ?? "",
-    isDirty: editor?.document.isDirty ?? false,
-    filePath: editor?.document.uri.fsPath ?? ""
-  });
-  if (documentCheck !== "ok") {
+  const selectedManifest = await resolveSelectedProjectManifestLocation();
+  if (selectedManifest.reason !== "ok") {
     setStatus(status, "FAIL");
-    vscode.window.showErrorMessage("Build and Run Project supports saved local .c files only.");
+    if (selectedManifest.reason === "manifest_ambiguous") {
+      vscode.window.showErrorMessage(
+        `Project command requires an unambiguous ${PROJECT_MANIFEST_FILENAME} workspace root.`
+      );
+      return;
+    }
+    vscode.window.showErrorMessage(`Project manifest ${PROJECT_MANIFEST_FILENAME} not found for project command.`);
     return;
   }
 
-  const parsedManifest = await parseProjectManifestForActiveFile(editor!.document.uri.fsPath);
+  const parsedManifest = await parseProjectManifestAtLocation(selectedManifest.location);
   if (parsedManifest.reason !== "ok" || !parsedManifest.manifest) {
     setStatus(status, "FAIL");
-    if (parsedManifest.reason === "manifest_missing") {
-      vscode.window.showErrorMessage(`Project manifest ${PROJECT_MANIFEST_FILENAME} not found in active file directory.`);
-      return;
-    }
     vscode.window.showErrorMessage(
       `Project manifest ${PROJECT_MANIFEST_FILENAME} invalid (reason=${parsedManifest.reason}).`
     );
@@ -2089,8 +2141,8 @@ async function runProjectCommand(
     output,
     status,
     gccProblems,
-    activeFilePath: editor!.document.uri.fsPath,
     projectRoot: parsedManifest.manifest.projectDirectory,
+    projectRootUri: vscode.Uri.file(parsedManifest.manifest.projectDirectory),
     sourceFilePaths: parsedManifest.manifest.sources,
     sourceKinds: parsedManifest.manifest.sourceKinds,
     headerFilePaths: parsedManifest.manifest.headers,
@@ -2104,6 +2156,7 @@ async function runProjectCommand(
       debugSymbols: parsedManifest.manifest.debugSymbols
     },
     toolchainId: parsedManifest.manifest.toolchainId,
+    assemblerId: parsedManifest.manifest.assemblerId,
     sourceStagedRelativePaths: parsedManifest.manifest.sourceRelativePaths,
     headerStagedRelativePaths: parsedManifest.manifest.headerRelativePaths,
     includeStagedRelativePaths: parsedManifest.manifest.includeRelativePaths,
@@ -2123,8 +2176,8 @@ async function runProjectBuildAndRunCommand(params: {
   output: vscode.OutputChannel;
   status: vscode.StatusBarItem;
   gccProblems: vscode.DiagnosticCollection;
-  activeFilePath: string;
   projectRoot: string;
+  projectRootUri: vscode.Uri;
   sourceFilePaths: string[];
   sourceKinds: ProjectSourceKind[];
   headerFilePaths: string[];
@@ -2133,6 +2186,7 @@ async function runProjectBuildAndRunCommand(params: {
   libraryNames: string[];
   buildProfile: ProjectBuildProfile;
   toolchainId?: string;
+  assemblerId?: string;
   sourceStagedRelativePaths: string[];
   headerStagedRelativePaths: string[];
   includeStagedRelativePaths: string[];
@@ -2142,7 +2196,7 @@ async function runProjectBuildAndRunCommand(params: {
   executionPolicy: "build_and_run" | "build_only";
 }): Promise<void> {
   params.gccProblems.clear();
-  const cfg = getConfig();
+  const cfg = getConfig(params.projectRootUri);
   if (!cfg.configPath) {
     vscode.window.showErrorMessage("Set os4TestBridge.configPath before building/running on AmigaOS 4.");
     setStatus(params.status, "FAIL");
@@ -2164,7 +2218,19 @@ async function runProjectBuildAndRunCommand(params: {
     return;
   }
 
-  const requestDirectory = resolveGeneratedRequestDirectory(params.context, cfg.generatedRequestDirectory);
+  const scopedProjectSettings = resolveProjectCommandSettings(
+    {
+      gccProjectBuildRunPayloadName: cfg.gccProjectBuildRunPayloadName,
+      gccBuildRunPayloadName: cfg.gccBuildRunPayloadName,
+      generatedRequestDirectory: cfg.generatedRequestDirectory,
+      gccBuildRunTimeoutSeconds: cfg.gccBuildRunTimeoutSeconds
+    },
+    {
+      defaultPayloadName: DEFAULT_GCC_PROJECT_BUILD_RUN_PAYLOAD_NAME,
+      defaultTimeoutSeconds: 180
+    }
+  );
+  const requestDirectory = resolveGeneratedRequestDirectory(params.context, scopedProjectSettings.generatedRequestDirectory);
   const client = new Os4tbClient(cfg.executablePath, cfg.gccBuildRunTimeoutMs);
   setStatus(params.status, params.executionPolicy === "build_only" ? "Building on OS4..." : "Building/running on OS4...");
 
@@ -2206,15 +2272,7 @@ async function runProjectBuildAndRunCommand(params: {
     | Exclude<ReturnType<typeof resolveProjectAssembler>, { ok: false }>["assembler"]
     | undefined;
   if (asmSourceCount > 0) {
-    const assemblerPreference = await readProjectAssemblerPreferenceForActiveFile(params.activeFilePath);
-    if (assemblerPreference.reason !== "ok") {
-      setStatus(params.status, "FAIL");
-      vscode.window.showErrorMessage(
-        `OS4TB project build/run FAIL (reason=${assemblerPreference.reason}).`
-      );
-      return;
-    }
-    const requestedAssemblerId = assemblerPreference.assemblerId ?? resolveAutomaticProjectAssemblerId(discoverySnapshot);
+    const requestedAssemblerId = params.assemblerId ?? resolveAutomaticProjectAssemblerId(discoverySnapshot);
     if (!requestedAssemblerId) {
       setStatus(params.status, "FAIL");
       vscode.window.showErrorMessage(
@@ -2250,7 +2308,7 @@ async function runProjectBuildAndRunCommand(params: {
     payloadKind = selectedToolchain!.family === "vbcc" ? "vbccProjectBuildRun" : "gccProjectBuildRun";
     payloadName = selectedToolchain!.family === "vbcc"
       ? cfg.vbccProjectBuildRunPayloadName
-      : cfg.gccProjectBuildRunPayloadName;
+      : scopedProjectSettings.payloadName;
   } else {
     payloadKind = "assemblerProjectBuildRun";
     payloadName = cfg.assemblerProjectBuildRunPayloadName;
@@ -2281,6 +2339,12 @@ async function runProjectBuildAndRunCommand(params: {
     vscode.window.showErrorMessage(`Project payload validation failed: ${message}`);
     return;
   }
+
+  params.output.appendLine(`OS4TB_PROJECT_PREFLIGHT_ROOT=${params.projectRoot}`);
+  params.output.appendLine(`OS4TB_PROJECT_PREFLIGHT_PAYLOAD=${payloadName}`);
+  params.output.appendLine(`OS4TB_PROJECT_PREFLIGHT_REQUEST_DIR=${requestDirectory}`);
+  params.output.appendLine(`OS4TB_PROJECT_PREFLIGHT_TIMEOUT_SECONDS=${cfg.gccBuildRunTimeoutSeconds}`);
+  params.output.appendLine(`OS4TB_PROJECT_PREFLIGHT_EXECUTION_MODE=${params.executionPolicy}`);
 
   let generatedRequest;
   try {

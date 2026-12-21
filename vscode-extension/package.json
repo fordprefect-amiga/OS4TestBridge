@@ -3,14 +3,32 @@
   "displayName": "OS4 Test Bridge",
   "description": "Thin VS Code adapter for the OS4 Test Bridge CLI.",
   "license": "MIT",
-  "version": "0.0.1",
-  "publisher": "os4tb-localdev",
+  "version": "0.2.0",
+  "publisher": "CatHouseStudio",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fordprefect-amiga/OS4TestBridge"
+  },
+  "homepage": "https://github.com/fordprefect-amiga/OS4TestBridge",
+  "bugs": {
+    "url": "https://github.com/fordprefect-amiga/OS4TestBridge/issues"
+  },
+  "icon": "assets/icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
     "Other"
+  ],
+  "keywords": [
+    "AmigaOS4",
+    "cross-development",
+    "toolchain",
+    "build",
+    "diagnostics",
+    "GCC",
+    "VBCC"
   ],
   "activationEvents": [
     "onCommand:os4TestBridge.showVersion",
